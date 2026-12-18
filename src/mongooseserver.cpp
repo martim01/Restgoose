@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 #include "json/json.h"
@@ -723,79 +724,118 @@ void MongooseServer::EventHttp(mg_connection *pConnection, int, void* pData)
             SendAuthenticationRequest(pConnection, thePoint, false);
             return;
         }
-        //none found so sne a "not found" error
-        if(m_sStaticRootDir.empty() == false)
+        if(m_sStaticRootDir.empty())
         {
-            //if thePoint.second.Get() ends in a / we need to add "index.html"
-            std::string sFilePath = m_sStaticRootDir + thePoint.second.Get();
-
-            auto data = mg_file_read(&mg_fs_posix, sFilePath.c_str());
-            if(data.buf == nullptr)
-            {
-                if(sFilePath.back() != '/')
-                    sFilePath += '/';
-                sFilePath += "index.html";
-                data = mg_file_read(&mg_fs_posix, sFilePath.c_str());
-            }
-            if(data.buf)
-            {
-                SendPage(pConnection, data, sFilePath);
-
-                mg_free(data.buf);
-            }
-            else
-            {
-                pml::log::warning("pml::restgoose") << "File not found: " << sFilePath;
-            }
-            
+            mg_printf(pConnection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            pConnection->is_draining = 1;
+            return;
         }
+
+        std::error_code errorCode;
+        const auto rootPath = std::filesystem::canonical(m_sStaticRootDir, errorCode);
+        auto filePath = rootPath / std::filesystem::path(thePoint.second.Get()).relative_path();
+        const auto isWithinRoot = [&rootPath](const std::filesystem::path& candidate)
+        {
+            return std::mismatch(rootPath.begin(), rootPath.end(), candidate.begin(), candidate.end()).first == rootPath.end();
+        };
+        if(!errorCode)
+        {
+            filePath = std::filesystem::canonical(filePath, errorCode);
+        }
+        if(!errorCode && std::filesystem::is_directory(filePath, errorCode) && !errorCode)
+        {
+            if(!isWithinRoot(filePath))
+            {
+                errorCode = std::make_error_code(std::errc::permission_denied);
+            }
+            else if(pMessage->uri.len == 0 || pMessage->uri.buf[pMessage->uri.len - 1] != '/')
+            {
+                std::string location(pMessage->uri.buf, pMessage->uri.len);
+                location += '/';
+                if(pMessage->query.len > 0)
+                {
+                    location += '?';
+                    location.append(pMessage->query.buf, pMessage->query.len);
+                }
+                mg_printf(pConnection, "HTTP/1.1 301 Moved Permanently\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n", location.c_str());
+                pConnection->is_draining = 1;
+                return;
+            }
+
+            filePath /= "index.html";
+            filePath = std::filesystem::canonical(filePath, errorCode);
+        }
+
+        if(!errorCode && isWithinRoot(filePath))
+        {
+            if(std::filesystem::is_regular_file(filePath, errorCode) && !errorCode)
+            {
+                SendPage(pConnection, filePath);
+                return;
+            }
+        }
+
+        pml::log::warning("pml::restgoose") << "File not found: " << filePath;
+        mg_printf(pConnection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        pConnection->is_draining = 1;
     }
 }
 
-void MongooseServer::SendPage(mg_connection* pConnection, mg_str& data, const std::string& sFilePath)
+void MongooseServer::SendPage(mg_connection* pConnection, const std::filesystem::path& filePath)
 {
-    std::string sExtension;
-    const auto extensionStart = sFilePath.find_last_of('.');
-    const auto pathSeparator = sFilePath.find_last_of("/\\");
-    if(extensionStart != std::string::npos &&
-       (pathSeparator == std::string::npos || extensionStart > pathSeparator))
+    auto sExtension = filePath.extension().string();
+    std::transform(sExtension.begin(), sExtension.end(), sExtension.begin(), [](unsigned char ch)
     {
-        sExtension = sFilePath.substr(extensionStart + 1);
-        std::transform(sExtension.begin(), sExtension.end(), sExtension.begin(), [](unsigned char ch)
-        {
-            return static_cast<char>(std::tolower(ch));
-        });
+        return static_cast<char>(std::tolower(ch));
+    });
+    
+
+    static const std::map<std::string, std::string, std::less<>> mimeTypes =
+    {
+        {".css", "text/css; charset=utf-8"},
+        {".gif", "image/gif"},
+        {".htm", "text/html; charset=utf-8"},
+        {".html", "text/html; charset=utf-8"},
+        {".ico", "image/x-icon"},
+        {".jpeg", "image/jpeg"},
+        {".jpg", "image/jpeg"},
+        {".js", "text/javascript; charset=utf-8"},
+        {".json", "application/json"},
+        {".mjs", "text/javascript; charset=utf-8"},
+        {".png", "image/png"},
+        {".svg", "image/svg+xml"},
+        {".ttf", "font/ttf"},
+        {".txt", "text/plain; charset=utf-8"},
+        {".wasm", "application/wasm"},
+        {".webp", "image/webp"},
+        {".woff", "font/woff"},
+        {".woff2", "font/woff2"}
+    };
+    std::string sContentType;
+    if(auto itMimeType = mimeTypes.find(sExtension); itMimeType != mimeTypes.end())
+    {
+        sContentType = itMimeType->second;
+    }
+    else
+    {
+        sContentType = "application/octet-stream";
     }
 
-    static const std::map<std::string, const char*, std::less<>> mimeTypes =
+    std::ifstream file(filePath, std::ios::binary);
+    if(!file)
     {
-        {"css", "text/css; charset=utf-8"},
-        {"gif", "image/gif"},
-        {"htm", "text/html; charset=utf-8"},
-        {"html", "text/html; charset=utf-8"},
-        {"ico", "image/x-icon"},
-        {"jpeg", "image/jpeg"},
-        {"jpg", "image/jpeg"},
-        {"js", "text/javascript; charset=utf-8"},
-        {"json", "application/json"},
-        {"mjs", "text/javascript; charset=utf-8"},
-        {"png", "image/png"},
-        {"svg", "image/svg+xml"},
-        {"ttf", "font/ttf"},
-        {"txt", "text/plain; charset=utf-8"},
-        {"wasm", "application/wasm"},
-        {"webp", "image/webp"},
-        {"woff", "font/woff"},
-        {"woff2", "font/woff2"}
-    };
-    const auto itMimeType = mimeTypes.find(sExtension);
-    const char* sContentType = itMimeType != mimeTypes.end() ? itMimeType->second : "application/octet-stream";
+        pml::log::warning("pml::restgoose") << "Failed to open file: " << filePath;
+        //send 404 not found
+        mg_printf(pConnection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
 
+    std::string page((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     std::string sData;
-    const std::string_view page(data.buf, data.len);
-    if(std::string_view(sContentType).rfind("text/", 0) == 0)
+    if(sContentType.rfind("text/html", 0) == 0)
     {
-        sData.reserve(data.len);
+        
+        sData.reserve(page.size());
         size_t pos = 0;
         while(pos < page.size())
         {
@@ -828,11 +868,11 @@ void MongooseServer::SendPage(mg_connection* pConnection, mg_str& data, const st
     }
     else
     {
-        sData.assign(page.data(), page.size());
+        sData = std::move(page);
     }
 
     mg_printf(pConnection, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nX-Content-Type-Options: nosniff\r\n\r\n",
-              sContentType, sData.size());
+              sContentType.c_str(), sData.size());
     mg_send(pConnection, sData.data(), sData.size());
     mg_send(pConnection, "", 0);
     pConnection->is_draining = 1;
