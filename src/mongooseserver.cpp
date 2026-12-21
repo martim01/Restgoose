@@ -203,6 +203,10 @@ class TemporaryPartFiles
             {
                 std::error_code errorCode;
                 std::filesystem::remove(path, errorCode);
+                if(errorCode)
+                {
+                    pml::log::error("pml::restgoose") << "Could not remove temporary multipart file " << path << ": " << errorCode.message();
+                }
             }
         }
 
@@ -1274,6 +1278,7 @@ void MongooseServer::EventHttpApiMultipart(mg_connection *pConnection, mg_http_m
             
             if(callback.second == false)
             {
+                TemporaryPartFiles temporaryFiles(vData);
                 DoReply(pConnection, callback.first(extract_query(pMessage), vData, thePoint.second, user));
             }
             else
