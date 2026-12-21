@@ -201,29 +201,47 @@ before the server.
 ### Websockets
 The Server supports Websocket connections. It currently expects any data sent to the Server to be valid JSON.
 
-To enable Websocket support pass __true__ as the last argument of the `Init` function.
+To enable WebSocket support, set `bEnableWebsocket` to `true` in `Init`.
 
-Then call `AddWebsocketEndpoint` to add endpoints that websocket clients can connect to and callback functions.
-There are 3 callback functions
+Register each endpoint and its callbacks with `AddWebsocketEndpoint`:
+
 - funcAuthentication - called when a websocket client attempts to authenticate itself
+- funcOpen - called when the connection is already authenticated at upgrade time
 - funcMessage - called when a websocket client sends the server a message
 - funcClose - called when a websocket client disconnects.
 
 #### funcAuthentication
-If you are using basic authentication as a security measure on the server then the first message a websocket client must send to the server after connection must be an authentication request.
-This must have the following format
+`AddWebsocketEndpoint` passes the endpoint, query parameters, a `userName`
+and the client's IP address to `funcAuthentication`. Return `true` to allow
+the connection or `false` to close it.
+
+**Bearer authentication:** The `userName` argument contains the raw token,
+not a verified identity. **The endpoint callback must validate the token.**
+Restgoose does not call the HTTP token validator for WebSockets.
+
+The `bAuthenticateWebsocketsViaQuery` argument to `SetAuthorizationTypeBearer`
+selects where the client supplies the token:
+
+- `true`: include `access_token` in the WebSocket URL query.
+- `false`: send the token as a string in the first WebSocket message:
+
+```json
+{"action": "_authentication", "bearer": "<token>"}
+```
+
+Restgoose closes the connection without calling `funcAuthentication` if the
+token is missing or empty, or if the message's `bearer` field is not a string.
+
+**Basic authentication:** The client sends the following first message.
+Restgoose verifies the credentials before passing the username to the callback.
+
 ```json
 {
   "action" : "_authentication",
-  "user" : theUserName,
-  "password" : thePassword
+  "user" : "<username>",
+  "password" : "<password>"
 }
 ```
-The server will check whether the user/password pair is correct and if so will then call the __funcAuthentication__ callback passing 
-- the relative url the client websocket connected to
-- the username
-- the ip address of the client.
-The callback should return __true__ to allow the connection to take place and __false__ to terminate it.
 
 #### funcMessage
 Every time (an authenticated) client websocket sends the Server a message the __funcMessage__ callback is run. It is passed
@@ -270,12 +288,15 @@ server.AddBAUser(theUserName, thePassword);
 
 #### BearerAuthentication
 To enable Bearer Authentication call `SetAuthorizationTypeBearer`
-It is up to the application to authenticate the token via the callback function
+
+For HTTP requests, `callback` validates the token from the `Authorization`
+header. For WebSockets, [funcAuthentication](#funcauthentication) validates
+the token instead.
+
 ```c++
-void SetAuthorizationTypeBearer(const std::function<bool(const methodpoint&,const std::string& theToken)>& callback, // Called whenever a connection is made to the server where a token is provided
-                                const std::function<response()>& callbackHandleNotAuthorized, //Called whenever a connection is made to the server and no token is provided
-                                bool bAuthenticateWebsocketsViaQuery //If set to true then the server expects a websocket connection to include access_token= in the URL query
-                                );
+void SetAuthorizationTypeBearer(const std::function<bool(const methodpoint&, const std::string&)>& callback,
+                                const std::function<response(const endpoint&, bool)>& callbackHandleNotAuthorized,
+                                bool bAuthenticateWebsocketsViaQuery);
 ```
 
 ### ThreadMode

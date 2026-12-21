@@ -1,4 +1,5 @@
 #include "RestGoose.h"
+#include "websocketclient.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -93,11 +94,88 @@ bool WaitFor(Predicate predicate)
     }
     return predicate();
 }
+
+bool check_bearer(bool viaQuery, const std::string& input, bool expectAccepted)
+{
+    using namespace pml::restgoose;
+    const auto port = FindAvailablePort();
+    std::atomic<bool> ready{false};
+    std::atomic<bool> closed{false};
+    int httpCalls = 0;
+    int endpointCalls = 0;
+    bool messageReceived = false;
+    Server server;
+    if(port == 0 || !server.Init(ipAddress("127.0.0.1"), port, endpoint("/api"), true, false))
+    {
+        return false;
+    }
+    server.SetAuthorizationTypeBearer([&httpCalls](const methodpoint&, const std::string&)
+    {
+        ++httpCalls;
+        return false;
+    }, {}, viaQuery);
+    if(!server.AddWebsocketEndpoint(endpoint("/api/ws"),
+        [&endpointCalls](const endpoint&, const query&, const userName& token, const ipAddress&)
+        {
+            ++endpointCalls;
+            return token.Get() == "sample";
+        }, {},
+        [&messageReceived](const endpoint&, const Json::Value&)
+        {
+            messageReceived = true;
+            return false;
+        },
+        [&closed](const endpoint&, const ipAddress&) { closed = true; }))
+    {
+        return false;
+    }
+    server.SetLoopCallback([&ready](std::chrono::milliseconds) { ready = true; });
+    server.Run(true, std::chrono::milliseconds(10));
+
+    const endpoint target("ws://127.0.0.1:" + std::to_string(port) + "/api/ws" + (viaQuery ? input : ""));
+    std::atomic<bool> connected{false};
+    WebSocketClient client([&connected](const endpoint&, bool open, int)
+    {
+        connected = open;
+        return true;
+    }, {}, 10);
+    if(!WaitFor([&ready] { return ready.load(); }) || !client.Run() || !client.Connect(target))
+    {
+        return false;
+    }
+    // A rejected query can close the socket before the client sees the upgrade.
+    if((!viaQuery || expectAccepted) && !WaitFor([&connected] { return connected.load(); }))
+    {
+        return false;
+    }
+    if((!viaQuery && !client.Send(target, input)) ||
+       (expectAccepted && !client.Send(target, std::string("{}"))))
+    {
+        return false;
+    }
+    const bool serverClosed = WaitFor([&closed] { return closed.load(); });
+    client.Stop();
+    server.Stop();
+    return serverClosed && httpCalls == 0 && endpointCalls == (expectAccepted ? 1 : 0) &&
+           messageReceived == expectAccepted;
+}
 }
 
 int main()
 {
     using namespace pml::restgoose;
+    if(!check_bearer(true, "", false) ||
+       !check_bearer(true, "?access_token=", false) ||
+       !check_bearer(true, "?access_token=sample", true) ||
+       !check_bearer(false, R"({"action":"_authentication"})", false) ||
+       !check_bearer(false, R"({"action":"_authentication","bearer":""})", false) ||
+       !check_bearer(false, R"({"action":"_authentication","bearer":42})", false) ||
+       !check_bearer(false, R"({"action":"_authentication","bearer":"sample"})", true))
+    {
+        std::cerr << "WebSocket bearer token handling failed\n";
+        return 1;
+    }
+
     const auto port = FindAvailablePort();
     if(port == 0)
     {

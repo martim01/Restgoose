@@ -372,9 +372,10 @@ bool MongooseServer::AuthenticateWebsocketBearer(const subscriber& sub, const Js
     {
         sToken = jsData["bearer"].asString();
     }
-    else
+
+    if(sToken.empty())
     {
-        pml::log::warning("pml::restgoose") << "Websocket subscriber: " << sub.peer << " No bearer token sent";
+        pml::log::warning("pml::restgoose") << "Websocket subscriber: " << sub.peer << " Missing or empty bearer token";
         return false;
     }
 

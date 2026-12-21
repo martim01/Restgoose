@@ -66,9 +66,12 @@ namespace pml::restgoose
             **/
             void SetInterface(const ipAddress& addr, unsigned short nPort);
 
-            /** @brief Sets the authorization type to expect a bearer token in the Authorization header
-            *   @param[in] callback a callback function that should inspect the token and return true if authorization is allowed
-            *   @param[in] bAuthenticateWebsocketsViaQuery if true then, for websocket connections, the bearer token is expected to be passed as a query param in the connecting websocket url (e.g. wss://127.0.0.1:/ws/api?jwt=923834aa9q3....). If false then the token must be passed as the first message from the client to the server
+            /** @brief Enables bearer authentication for HTTP and WebSocket connections.
+            *   @param[in] callback Validates HTTP bearer tokens only. WebSocket endpoints validate their own tokens in AddWebsocketEndpoint's funcAuthentication.
+            *   @param[in] callbackHandleNotAuthorized Supplies the response for unauthorized HTTP requests.
+            *   @param[in] bAuthenticateWebsocketsViaQuery If true, read the WebSocket token from the access_token query parameter.
+            *       Otherwise, read the bearer string from the first _authentication message.
+            *       Missing or empty tokens close the connection without calling funcAuthentication.
             **/
             void SetAuthorizationTypeBearer(const std::function<bool(const methodpoint&,const std::string& theToken)>& callback, const std::function<response(const endpoint&, bool)>& callbackHandleNotAuthorized, bool bAuthenticateWebsocketsViaQuery);
 
@@ -102,8 +105,10 @@ namespace pml::restgoose
 
             /** @brief Adds an enpoint that a websocket client can connect to along with callback functions
             *   @param[in] theEndpoint the address the client is allowed to connect to
-            *   @param[in] funcAuthentication a function that will be called when a client first attempts to connect to the methodpoint. The function is passed the methodpoint address, a map of any query paramaters in the url,
-            the username that has been passed by the websocket and the ip address of the connecting client. The function should return true to allow the connection to continue and false to close it
+            *   @param[in] funcAuthentication Receives the endpoint, query parameters, userName and peer address.
+            *       With Basic authentication, userName holds the verified username. With bearer authentication,
+            *       it holds the non-empty, unvalidated token. This callback must validate the token itself.
+            *       Return true to allow the connection or false to close it.
             *   @param[in] funcOpen a function that is called when a client successfully connects to the websocket methodpoint. The function is passed the methodpoint address and the ip address of the connecting client. Any string returned by the function will be sent to the client as a message after connection
             *   @param[in] funcMessage a function that is called everytime the client sends a websocket message to the server. The function is passed the methodpoint address and the message passed (as Json).
                 The function should return true to allow the connection to continue and false to close it
