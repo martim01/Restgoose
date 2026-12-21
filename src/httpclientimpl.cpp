@@ -24,7 +24,7 @@ const headerValue kMultipart = headerValue("multipart/form-data; boundary="+kBou
 
 HttpClientImpl::HttpClientImpl()=default;
 
-HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_point(method, target),
     m_mHeaders(mExtraHeaders),
     m_eResponse(eResponse)
@@ -32,7 +32,7 @@ HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target,
 
 }
 
-HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_point(method, target),
     m_contentType(contentType),
     m_mHeaders(mExtraHeaders),
@@ -41,7 +41,7 @@ HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target,
     m_vPostData.emplace_back(partName(""), data);
 }
 
-HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_point(method, target),
     m_contentType(headerValue("application/json")),
     m_mHeaders(mExtraHeaders),
@@ -52,7 +52,7 @@ HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target,
     m_vPostData.emplace_back(partName(""), textData(sData));
 }
 
-HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_point(method, target),
     m_contentType(contentType),
     m_mHeaders(mExtraHeaders),
@@ -61,7 +61,7 @@ HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target,
     m_vPostData.emplace_back(partName(""), filename, filepath);
 }
 
-HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClientImpl::HttpClientImpl(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_point(method, target),
     m_contentType(kMultipart),
     m_vPostData(vData),
@@ -109,7 +109,10 @@ void HttpClientImpl::SendRequestHeaders(mg_connection* pConnection, bool bAbsolu
 
 void HttpClientImpl::HandleConnectEvent(mg_connection* pConnection)
 {
-    m_eStatus = HttpClientImpl::kConnected;
+    if(!SetStatusUnlessCancelled(Status::kConnected))
+    {
+        return;
+    }
     if(m_bUseProxy == false)
     {
         HandleConnectEventDirect(pConnection);
@@ -154,6 +157,18 @@ void HttpClientImpl::InitTls(mg_connection* pConnection, const endpoint& target)
         opts.key = mg_str(m_sKey.c_str());
     }
     mg_tls_init(pConnection, &opts);
+}
+bool HttpClientImpl::SetStatusUnlessCancelled(Status status)
+{
+    auto current = m_eStatus.load(std::memory_order_acquire);
+    while(current != Status::kCancelled)
+    {
+        if(m_eStatus.compare_exchange_weak(current, status, std::memory_order_acq_rel, std::memory_order_acquire))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void HttpClientImpl::HandleConnectEventToProxy(mg_connection* pConnection)
@@ -318,12 +333,12 @@ void HttpClientImpl::GetResponseCode(mg_http_message* pReply)
     catch(const std::invalid_argument& e)
     {
         m_response.nHttpCode = clientResponse::enumError::kErrorReply;
-        m_eStatus = HttpClientImpl::kComplete;
+        SetStatusUnlessCancelled(Status::kComplete);
     }
     catch(const std::out_of_range& e)
     {
         m_response.nHttpCode = clientResponse::enumError::kErrorReply;
-        m_eStatus = HttpClientImpl::kComplete;
+        SetStatusUnlessCancelled(Status::kComplete);
     }
 }
 
@@ -338,7 +353,7 @@ void HttpClientImpl::HandleMessageEvent(mg_http_message* pReply)
     if(m_proxyState == ProxyState::kAwaitingConnect)
     {
         m_response.data.Get().assign(pReply->body.buf, pReply->body.len);
-        m_eStatus = HttpClientImpl::kComplete;
+        SetStatusUnlessCancelled(Status::kComplete);
         return;
     }
 
@@ -350,7 +365,7 @@ void HttpClientImpl::HandleMessageEvent(mg_http_message* pReply)
         {
             m_response.data.Get().assign(var->buf, var->len);
         }
-        m_eStatus = HttpClientImpl::kRedirecting;
+        SetStatusUnlessCancelled(Status::kRedirecting);
     }
     else
     {
@@ -371,16 +386,21 @@ void HttpClientImpl::HandleMessageEvent(mg_http_message* pReply)
         {
             pml::log::trace("pml::restgoose") << "HttpClient - Sent binary data but could not open a file to write it to";
         }
-        m_eStatus = HttpClientImpl::kComplete;
+        SetStatusUnlessCancelled(Status::kComplete);
     }
 
 }
 
 
 
-void HttpClientImpl::SetupRedirect()
+bool HttpClientImpl::SetupRedirect()
 {
-    m_eStatus = HttpClientImpl::kConnecting;
+    auto expected = Status::kRedirecting;
+    if(!m_eStatus.compare_exchange_strong(expected, Status::kConnecting, std::memory_order_acq_rel, std::memory_order_acquire))
+    {
+        return false;
+    }
+
     const auto& location = m_response.data.Get();
     if(location.find("://") != std::string::npos)
     {
@@ -422,13 +442,14 @@ void HttpClientImpl::SetupRedirect()
             m_point.second = endpoint(origin + path + location);
         }
     }
+    return true;
 }
 
 void HttpClientImpl::HandleErrorEvent(const char* error)
 {
     m_response.nHttpCode = clientResponse::enumError::kErrorConnection;
     m_response.data.Get() = error;
-    m_eStatus = HttpClientImpl::kComplete;
+    SetStatusUnlessCancelled(Status::kComplete);
 
     pml::log::trace("pml::restgoose") << "HttpClient - Error event: " << m_response.data.Get();
 }
@@ -556,19 +577,31 @@ static void evt_handler(mg_connection* pConnection, int nEvent, void* pEventData
 
 void HttpClientImpl::RunAsync(const std::function<void(const clientResponse&, unsigned int, const std::string& )>& pCallback, unsigned int nRunId, const std::string& sUserData, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout)
 {
-    m_pAsyncCallback = pCallback;
-    m_nRunId = nRunId;
-    m_sUserData = sUserData;
+    if(m_eStatus != Status::kQueued && m_eStatus != Status::kCancelled)
+        return;
+
     pml::log::trace("pml::restgoose") << "RestGoose:HttpClient::RunAsync: nRunId = " << nRunId << " Endpoint: " << m_point.second;
-    Run(connectionTimeout, processTimeout);
+    
+    clientResponse response;
+    Run(connectionTimeout, processTimeout, &response);
+    if(pCallback)
+    {
+        pCallback(response, nRunId, sUserData);
+    }
 }
 
 void HttpClientImpl::RunAsync(const std::function<void(const clientResponse&, unsigned int)>& pCallback, unsigned int nRunId, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout)
 {
-    m_pAsyncCallbackV1 = pCallback;
-    m_nRunId = nRunId;
+    if(m_eStatus != Status::kQueued && m_eStatus != Status::kCancelled)
+        return;
+
     pml::log::trace("pml::restgoose") << "RestGoose:HttpClient::RunAsync: nRunId = " << nRunId << " Endpoint: " << m_point.second;
-    Run(connectionTimeout, processTimeout);
+    clientResponse response;
+    Run(connectionTimeout, processTimeout, &response);
+    if(pCallback)
+    {
+        pCallback(response, nRunId);
+    }
 }
 
 void HttpClientImpl::SetDebugLogLevel(unsigned int nLevel)
@@ -591,7 +624,6 @@ void HttpClientImpl::ResetConnectionState()
     m_nContentLength = 0;
     m_nBytesSent = 0;
     m_nPostPart = 0;
-    m_eStatus = kConnecting;
     m_proxyState = ProxyState::kNone;
     m_pHttpHandler = nullptr;
 
@@ -605,11 +637,26 @@ void HttpClientImpl::ResetConnectionState()
     }
 }
 
-const clientResponse& HttpClientImpl::Run(const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout)
+const clientResponse& HttpClientImpl::Run(const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout, clientResponse* pSnapshot)
 {
     mg_log_set(m_nLogLevel);
 
     ResetRunState();
+
+    auto expected = Status::kQueued;
+    if(!m_eStatus.compare_exchange_strong(expected, Status::kConnecting, std::memory_order_acq_rel, std::memory_order_acquire))
+    {
+        if(expected == Status::kCancelled)
+        {
+            m_response.nHttpCode = clientResponse::enumError::kUserCancelled;
+            if(pSnapshot)
+            {
+                *pSnapshot = m_response;
+            }
+            m_eStatus = Status::kIdle;
+        }
+        return m_response;
+    }
 
     m_connectionTimeout = connectionTimeout;
     m_processTimeout = processTimeout;
@@ -617,6 +664,12 @@ const clientResponse& HttpClientImpl::Run(const std::chrono::milliseconds& conne
     bool bRetry = true;
     while(bRetry)
     {
+        if(m_eStatus == Status::kCancelled)
+        {
+            m_response.nHttpCode = clientResponse::enumError::kUserCancelled;
+            break;
+        }
+
         ResetConnectionState();
         pml::log::trace("pml::restgoose") << "RestGoose:HttpClient::Run - connect to " << m_point.second;
 
@@ -661,27 +714,42 @@ const clientResponse& HttpClientImpl::Run(const std::chrono::milliseconds& conne
 
             DoLoop(mgr);
             
-            if(m_eStatus == enumStatus::kRedirecting)
+            if(m_eStatus == Status::kRedirecting)
             {
                 if(m_nRedirects >= kMaxRedirects)
                 {
                     pml::log::trace("pml::restgoose") << "HttpClient - Too many redirects";
-                    m_response.nHttpCode = clientResponse::enumError::kErrorReply;
-                    m_eStatus = enumStatus::kComplete;
+                    if(SetStatusUnlessCancelled(Status::kComplete))
+                    {
+                        m_response.nHttpCode = clientResponse::enumError::kErrorReply;
+                    }
+                    else
+                    {
+                        m_response.nHttpCode = clientResponse::enumError::kUserCancelled;
+                    }
                     bRetry = false;
                 }
                 else
                 {
                     m_nRedirects++;
                     pml::log::trace("pml::restgoose") << "HttpClient - Redirecting to " << m_response.data.Get();
-                    SetupRedirect();
-                    bRetry = true;
+                    bRetry = SetupRedirect();
+                    if(!bRetry && m_eStatus == Status::kCancelled)
+                    {
+                        m_response.nHttpCode = clientResponse::enumError::kUserCancelled;
+                    }
                 }
             }
-            else if(m_eStatus == enumStatus::kComplete)
+            else if(m_eStatus == Status::kComplete)
             {
                 bRetry = false;
                 pml::log::trace("pml::restgoose") << "HttpClient - Complete";
+            }
+            else if(m_eStatus == Status::kCancelled)
+            {
+                bRetry = false;
+                m_response.nHttpCode = clientResponse::enumError::kUserCancelled;
+                pml::log::trace("pml::restgoose") << "HttpClient - Cancelled";
             }
             else
             {
@@ -695,31 +763,25 @@ const clientResponse& HttpClientImpl::Run(const std::chrono::milliseconds& conne
         mg_mgr_free(&mgr);
     }
 
-    if(m_pAsyncCallback)
+    if(pSnapshot)
     {
-        pml::log::trace("pml::restgoose") << "HttpClient - Invoking async callback";
-        m_pAsyncCallback(m_response, m_nRunId, m_sUserData);
+        *pSnapshot = m_response;
     }
-    else if(m_pAsyncCallbackV1)
-    {
-        pml::log::trace("pml::restgoose") << "HttpClient - Invoking async callback v1";
-        m_pAsyncCallbackV1(m_response, m_nRunId);
-    }
-
+    m_eStatus = Status::kIdle;
     return m_response;
 }
 
 void HttpClientImpl::DoLoop(mg_mgr& mgr) const
 {
     auto start = std::chrono::system_clock::now();
-    while(m_eStatus != enumStatus::kRedirecting && m_eStatus != enumStatus::kComplete)
+    while(m_eStatus != Status::kRedirecting && m_eStatus != Status::kComplete && m_eStatus != Status::kCancelled)
     {
         mg_mgr_poll(&mgr, 100);
 
         auto now = std::chrono::system_clock::now();
 
-        if((m_eStatus == enumStatus::kConnecting && std::chrono::duration_cast<std::chrono::milliseconds>(now-start) > m_connectionTimeout) ||
-           (m_eStatus != enumStatus::kConnecting && m_processTimeout.count() != 0 && std::chrono::duration_cast<std::chrono::milliseconds>(now-start) > m_processTimeout))
+        if((m_eStatus == Status::kConnecting && std::chrono::duration_cast<std::chrono::milliseconds>(now-start) > m_connectionTimeout) ||
+           (m_eStatus != Status::kConnecting && m_processTimeout.count() != 0 && std::chrono::duration_cast<std::chrono::milliseconds>(now-start) > m_processTimeout))
         {
             pml::log::trace("pml::restgoose") << "HttpClientImpl\tTimeout";
             break;
@@ -734,7 +796,7 @@ unsigned long HttpClientImpl::WorkoutFileSize(const std::filesystem::path& filen
     if(m_ifs.is_open() == false)
     {
         m_response.nHttpCode = clientResponse::enumError::kErrorFileRead;
-        m_eStatus = enumStatus::kComplete;
+        SetStatusUnlessCancelled(Status::kComplete);
     }
     else
     {
@@ -799,13 +861,12 @@ unsigned long HttpClientImpl::ComputeAndCacheContentLength()
 
 void HttpClientImpl::HandleWroteEvent(mg_connection* pConnection, int nBytes)
 {
-    if(pConnection->is_tls_hs || pConnection->is_closing || m_eStatus == kComplete ||
-       m_proxyState == ProxyState::kAwaitingConnect || m_proxyState == ProxyState::kAwaitingTls)
+    if(pConnection->is_tls_hs || pConnection->is_closing || m_eStatus == Status::kComplete || m_eStatus == Status::kCancelled || m_proxyState == ProxyState::kAwaitingConnect || m_proxyState == ProxyState::kAwaitingTls)
     {
         return;
     }
 
-    if(m_eStatus != kConnected)
+    if(m_eStatus != Status::kConnected)
     {
         m_nBytesSent += nBytes;
     }
@@ -832,16 +893,19 @@ void HttpClientImpl::HandleSimpleWroteEvent(mg_connection* pConnection)
 {
     if(m_vPostData.back().filepath.string().empty())    //no filepath so sending the text
     {
-        if(m_eStatus == kConnected)
+        if(m_eStatus == Status::kConnected)
         {
             mg_send(pConnection, m_vPostData.back().data.Get().c_str(), m_vPostData.back().data.Get().length());
-            m_eStatus = kSending;
+            SetStatusUnlessCancelled(Status::kSending);
         }
     }
     else
     {
-        SendFile(pConnection, m_vPostData.back().filepath, (m_eStatus == kConnected));
-        m_eStatus = kSending;
+        SendFile(pConnection, m_vPostData.back().filepath, (m_eStatus == Status::kConnected));
+        if(m_eStatus != Status::kComplete)
+        {
+            SetStatusUnlessCancelled(Status::kSending);
+        }
     }
 }
 
@@ -854,7 +918,7 @@ bool HttpClientImpl::SendFile(mg_connection* pConnection, const std::filesystem:
         {
             pml::log::trace("pml::restgoose") << "HttpClient: Unable to open file " << filepath << " to upload.";
             m_response.nHttpCode = clientResponse::enumError::kErrorFileRead;
-            m_eStatus = kComplete;
+            SetStatusUnlessCancelled(Status::kComplete);
         }
     }
     if(m_ifs.is_open())
@@ -874,7 +938,7 @@ bool HttpClientImpl::SendFile(mg_connection* pConnection, const std::filesystem:
         {
             pml::log::trace("pml::restgoose") << "HttpClient: Unable to read file " << filepath << " to upload.";
             m_response.nHttpCode = clientResponse::enumError::kErrorFileRead;
-            m_eStatus = kComplete;
+            SetStatusUnlessCancelled(Status::kComplete);
         }
     }
     return false;
@@ -894,10 +958,10 @@ void HttpClientImpl::HandleMultipartWroteEvent(mg_connection* pConnection)
 {
 
     //if connected then deal with first part
-    if(m_eStatus == kConnected)
+    if(m_eStatus == Status::kConnected && m_proxyState == ProxyState::kNone)
     {
         m_nPostPart = 0;
-        m_eStatus = kSending;
+        SetStatusUnlessCancelled(Status::kSending);
     }
     if(m_nPostPart < m_vPostData.size())
     {
@@ -939,14 +1003,22 @@ HttpClientImpl::~HttpClientImpl()=default;
 
 void HttpClientImpl::Cancel()
 {
-    m_eStatus = kComplete;
-    m_response.nHttpCode = clientResponse::enumError::kUserCancelled;
+    auto status = m_eStatus.load(std::memory_order_acquire);
+    while(status == Status::kQueued || status == Status::kConnecting ||
+          status == Status::kConnected || status == Status::kSending ||
+          status == Status::kReceiving || status == Status::kRedirecting)
+    {
+        if(m_eStatus.compare_exchange_weak(status, Status::kCancelled, std::memory_order_acq_rel, std::memory_order_acquire))
+        {
+            return;
+        }
+    }
 }
 
 
 bool HttpClientImpl::IgnoreSSLErrors(bool bIgnore)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_bIgnoreSSLErrors = bIgnore;
         return true;
@@ -957,7 +1029,7 @@ bool HttpClientImpl::IgnoreSSLErrors(bool bIgnore)
 
 bool HttpClientImpl::SetBasicAuthentication(const userName& user, const password& pass)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         std::string str = user.Get()+":"+pass.Get();
         std::string buff(((str.length() + 2) / 3) * 4 + 1, '\0');
@@ -970,7 +1042,7 @@ bool HttpClientImpl::SetBasicAuthentication(const userName& user, const password
 
 bool HttpClientImpl::SetBearerAuthentication(const std::string& sToken)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_mHeaders[headerName("Authorization")] =  headerValue("Bearer "+sToken);
         return true;
@@ -980,7 +1052,7 @@ bool HttpClientImpl::SetBearerAuthentication(const std::string& sToken)
 
 bool HttpClientImpl::SetMethod(const httpMethod& method)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_point = methodpoint(method, m_point.second);
         return true;
@@ -990,7 +1062,7 @@ bool HttpClientImpl::SetMethod(const httpMethod& method)
 
 bool HttpClientImpl::SetEndpoint(const endpoint& target)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_point = methodpoint(m_point.first, target);
         return true;
@@ -1000,7 +1072,7 @@ bool HttpClientImpl::SetEndpoint(const endpoint& target)
 
 bool HttpClientImpl::SetData(const Json::Value& jsData)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_vPostData.clear();
         m_vPostData.emplace_back(partName(""), textData(convert_from_json(jsData)));
@@ -1011,7 +1083,7 @@ bool HttpClientImpl::SetData(const Json::Value& jsData)
 
 bool HttpClientImpl::SetData(const textData& data)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_vPostData.clear();
         m_vPostData.emplace_back(partName(""), data);
@@ -1022,7 +1094,7 @@ bool HttpClientImpl::SetData(const textData& data)
 
 bool HttpClientImpl::SetFile(const textData& filename, const std::filesystem::path& filepath)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_vPostData.clear();
         m_vPostData.emplace_back(partName(""), filename, filepath);
@@ -1033,7 +1105,7 @@ bool HttpClientImpl::SetFile(const textData& filename, const std::filesystem::pa
 
 bool HttpClientImpl::SetPartData(const std::vector<partData>& vData)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_vPostData = vData;
         return true;
@@ -1041,9 +1113,9 @@ bool HttpClientImpl::SetPartData(const std::vector<partData>& vData)
     return false;
 }
 
-bool HttpClientImpl::AddHeaders(const std::map<headerName, headerValue>& mHeaders)
+bool HttpClientImpl::AddHeaders(const headers& mHeaders)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_mHeaders.insert(mHeaders.begin(), mHeaders.end());
         return true;
@@ -1053,7 +1125,7 @@ bool HttpClientImpl::AddHeaders(const std::map<headerName, headerValue>& mHeader
 
 bool HttpClientImpl::SetExpectedResponse(const clientResponse::enumResponse eResponse)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_eResponse = eResponse;
         return true;
@@ -1063,7 +1135,7 @@ bool HttpClientImpl::SetExpectedResponse(const clientResponse::enumResponse eRes
 
 bool HttpClientImpl::SetCertificateAuthority(const std::filesystem::path& ca)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_ca = ca;
         m_sCA = load_tls(m_ca);
@@ -1078,7 +1150,7 @@ bool HttpClientImpl::SetCertificateAuthority(const std::filesystem::path& ca)
 
 bool HttpClientImpl::SetClientCertificate(const std::filesystem::path& cert, const std::filesystem::path& key)
 {
-    if(m_pAsyncCallback == nullptr)
+    if(m_eStatus == Status::kIdle)
     {
         m_cert = cert;
         m_key = key;

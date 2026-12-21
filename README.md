@@ -7,10 +7,11 @@ Restgoose is a C++ libary built on top of the Cesanta Mongoose webserver library
 The library should run on Linux and Windows.
 
 # Dependencies
-The following libraries are required from GitHub. Using the CMake build will automatically clone them to your home directory.
+The following libraries are required from GitHub. CMake can fetch missing dependencies into the configured external source directory.
 - [log](https://github.com/martim01/log) - a simple logging library
 - [JsonCPP](https://github.com/open-source-parsers/jsoncpp) - a JSON library for C++
 - [mongoose](https://github.com/cesanta/mongoose) - the embedded web server from Cesanta
+- [concurrentqueue](https://github.com/cameron314/concurrentqueue) - the queue used by the thread pool
 
 Other libraries required
 - openssl for secure connections
@@ -28,6 +29,10 @@ cmake ..
 cmake --build .
 ```
 Note: The library needs at least a C++17 compatible compiler.
+
+Set `RESTGOOSE_BUILD_TESTS=ON` when configuring to build the test clients and
+enable the proxy regression tests. Those tests also require Python 3 and the
+OpenSSL command-line tool.
 
 # Usage
 
@@ -97,7 +102,7 @@ server.AddEndpoint(pml::restgoose::GET, endpoint("/api/versions"), versionCallba
 ##### The Callback Function
 The callback function has the following format
 ```c++
-pml::restgoose::response callback(const query& theQuery, const std::vector<partData>& data, const endpoint& theEndpoint, const userName& user, bool bUseThread);
+pml::restgoose::response callback(const query& theQuery, const std::vector<partData>& data, const endpoint& theEndpoint, const userName& user);
 ```
 ###### theQuery
 A string containing any query data in the url (the part of the URL after a ?)
@@ -105,18 +110,24 @@ A string containing any query data in the url (the part of the URL after a ?)
 A vector containing any data sent to the server (via a POST, PATCH or PUT request). 
 The data is wrapped in a pml::restgoose::partData structure which has the following variables
 ```c++
-std::string sHeader;  // in a multipart upload contains the part specific "header" (e.g. Content-Disposition)
 partName name;        // in a multipart/form upload contains the name of the form object.
 textData data;        // contains any non-binary data that has been sent (or in a multipart/form upload contains the filename if a file is being sent)
-std::filesytem::path filepath;// if a file has been uploaded to the server contains the temporary location that the file has been stored at.
+std::filesystem::path filepath; // temporary location of an uploaded file, if any
 ```
+Multipart text fields are kept in `data`. Uploaded files are stored in the
+system temporary directory and cleaned up after the endpoint callback. Do not
+rely on a temporary file remaining available after the callback; copy it during
+the callback if it needs to be retained. If the temporary
+file cannot be created or written, `filepath` is empty and `data` contains the
+part's bytes instead.
 ###### theEndpoint
 A string containing the relative URL of this endpoint.
 ###### user
 * If Basic Authentication is being used contains the name of the user passed in the Basic Authentication header. 
 * If Bearer Authentication is being used contains the token
 ###### bUseThread
-If set to **true** then the callback function will be called in a separate thread to the main server thread, otherwise it will be called in the same thread.
+Pass `bUseThread` to `AddEndpoint`, not to the callback. If it is **true**,
+the callback runs on a worker thread; otherwise it runs on the server thread.
 ###### Return: pml::restgoose::response
 The callback function should return a `pml::restgoose::response` object to instruct the Server what to send back to the client. This has the following data members
 ```c++
@@ -125,9 +136,44 @@ Json::Value jsonData;         // any data to send back to the client in JSON for
 headerValue contentType;     // a string containing the content-type of the response (e.g. "text/plain"). This defaults to "application/json"
 textData data;                // any data to send back if the content-type is not "application/json"
 bool bFile;                   // set to true if the response is sending a file back
-std::map<headerName, headerValue> mExtraHeaders;    // extra headers to send as well as the default headers
-std::map<headerName, headerValue> mHeaders;         // overides the default headers sent by the server
+headers mExtraHeaders;        // extra headers to send as well as the default headers
+headers mHeaders;             // overrides the default headers sent by the server
 ```
+The `headers` alias is a map with case-insensitive header-name comparison.
+Use it instead of `std::map<headerName, headerValue>` when passing headers to
+Restgoose APIs. This changes public API types; rebuild dependent applications
+and libraries against the updated headers and library.
+
+#### Wildcard Endpoints
+`AddEndpointEx` registers a method and path pattern. Its callback receives the
+query, request parts, matched wildcard path segments, and user name. A `*`
+that occupies an entire path segment matches one segment; matches are passed
+to the callback in path order.
+
+```c++
+server.AddEndpointEx(
+  methodpoint(pml::restgoose::kGet, endpoint("/api/items/*/versions/*")),
+  [](const query&, const std::vector<pml::restgoose::partData>&,
+     const std::vector<std::string>& segments, const userName&)
+  {
+    Json::Value result;
+    result["item"] = segments.at(0);
+    result["version"] = segments.at(1);
+    return pml::restgoose::response(200, result);
+  });
+```
+
+For `/api/items/123/versions/2`, `segments` is `["123", "2"]`.
+The optional third argument, `bUseThread`, defaults to `false`; set it to
+`true` to run the callback on a worker. `AddEndpointEx` returns `false` for
+an empty path, a duplicate method and pattern, or `**` outside the end of
+the pattern. Remove a registration with `DeleteEndpointEx(methodpoint)`.
+Exact `AddEndpoint` registrations are checked before wildcard registrations.
+
+The current matcher treats `?` and partial-segment wildcards as literals.
+Although the API accepts a trailing `**`, its matching implementation can
+access beyond the path segment vector; do not use `**` until that is fixed.
+
 #### NotFound Callback
 This callback function will be called whenever a client attempts to connect to an endpoint within the "api tree" that has no EndpointCallback assigned.
 It allows the user to send a bespoke "not-found" message back to the client.
@@ -144,7 +190,13 @@ To start the Server call the `Run` method. You can run the server in its own thr
  server.Run(true, std::chrono::milliseconds(1000));
 ```
 
-Top stop the server call the `Stop` method.
+To stop the server call the `Stop` method. Stopping prevents new threaded
+endpoint work from being accepted on that server instance. `Stop()` joins the
+server loop thread but does not itself wait for every endpoint callback.
+During destruction, the server waits up to 35 seconds for queued or running
+guarded callbacks; if they do not finish, the process terminates. Callbacks
+should therefore finish promptly and must not depend on resources destroyed
+before the server.
 
 ### Websockets
 The Server supports Websocket connections. It currently expects any data sent to the Server to be valid JSON.
@@ -266,37 +318,54 @@ There a number of HttpClient constructors depending on what you are trying to ac
 ```c++
 httpMethod method;  // the HTTP action - one of GET, POST, PUT, PATCH, DELETE, OPTIONS
 endpoint target     //target the absolute url to connect to
-std::map<headerName, headerValue>& mExtraHeaders; // Any extra headers to send with the request
+const headers& mExtraHeaders; // Any extra headers to send with the request
 clientResponse::enumResponse; // the type of response expected from the server
 ```
-There are two `Run` functions, the first will run in the calling thread (synchronous)
+The synchronous `Run` executes on the calling thread:
 ```c++
-const clientResponse& Run(const  std::chrono::milliseconds& connectionTimeout, //the amount of time to wait for a connection to the server to be accepted before giving up
-                          std::chrono::milliseconds& processTimeout // the amount of time to wait for the whole connect, send, receive procedure to take place. If set to 0 then the timeout is ignored
-);
+const clientResponse& Run(const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000),
+                          const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000)) const;
 ```
-The second will run in a separate thread and requires a callback function
+The asynchronous overloads schedule work on the thread pool:
 ```c++
-void Run(const std::function<void(const clientResponse&, unsigned int )>& pCallback, //the function to call when the connection returns
-         unsigned int nRunId, //a user supplied identifier
-         const std::chrono::milliseconds& connectionTimeout, //the amount of time to wait for a connection to the server to be accepted before giving up
-         const std::chrono::milliseconds& processTimeout,// the amount of time to wait for the whole connect, send, receive procedure to take place. If set to 0 then the timeout is ignored
-         const std::chrono::milliseconds& delay // the amount of time to wait from calling this function to attempting the connection
-);
+bool Run(const std::function<void(const clientResponse&, unsigned int)>& callback,
+         unsigned int runId,
+         const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000),
+         const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000),
+         const std::chrono::milliseconds& delay = std::chrono::milliseconds(0)) const;
 ```
-The synchronous method returns a `clientResponse` object whilst the asynchronous one passes a `clientResponse` object and the user supplied identifier to the callback function
+Another overload accepts a callback with an additional `const std::string&`
+argument and a user-data string after `runId`. Both asynchronous overloads
+return `true` when scheduled, or `false` if the client is busy or submission
+fails; a rejected request does not invoke its callback. The delay precedes
+the connection attempt and may be longer depending on worker availability.
+
+The connection timeout limits the connection attempt. The process timeout
+applies to each connection attempt, including redirected attempts; set it to
+zero to disable it. Only one request may be
+queued or running per client. A synchronous call on a busy client returns a
+separate response with `clientResponse::kErrorSetup`.
+
+A synchronous response is owned by the client: copy it before the client is
+reused or destroyed, and coordinate reuse with other threads. The response
+passed to an asynchronous callback is a snapshot valid for the duration of
+that callback; copy it to retain it. `Cancel()` requests cancellation of a
+queued or active request, which reports `clientResponse::kUserCancelled` when
+cancellation takes effect.
 
 #### clientResponse
 A struct containing the data retrieved from an HTTP request. It has the following data members
 ```c++
-unsigned short nHttpCode;     // The HTTP response code or an internal error if the connection failed - one of ERROR_SETUP, ERROR_TIME, ERROR_CONNECTION, ERROR_REPLY, ERROR_FILE_READ, ERROR_FILE_WRITE, USER_CANCELLED
+unsigned short nHttpCode;     // HTTP status or clientResponse::enumError
 headerValue contentType;      // The HTTP body content type
 unsigned long nContentLength; // The length in bytes of the response body
 unsigned long nBytesReceived; // The number of bytes received
 bool bBinary;                 // True if the received body is binary data rather than text of some sort
 textData data;                // If bBinary=false the text data else the location of the file that the binary data has been save to. If the connection failed then contains any error messages
-std::map<headerName, headerValue> mHeaders; // The headers returned by the server
+headers mHeaders;             // The headers returned by the server, keyed case-insensitively
 ```
+The error values are `kErrorSetup`, `kErrorTime`, `kErrorConnection`,
+`kErrorReply`, `kErrorFileRead`, `kErrorFileWrite`, and `kUserCancelled`.
 
 #### Advanced
 There are a number of functions that can be called between the constructor and `Run` to set authentication, HTTPS client certificates etc.

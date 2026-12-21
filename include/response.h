@@ -1,8 +1,10 @@
 #ifndef PML_RESTGOOSE_RESPONSE
 #define PML_RESTGOOSE_RESPONSE
 
-#include <vector>
 #include <filesystem>
+#include <map>
+#include <vector>
+
 
 #include "json/json.h"
 
@@ -30,7 +32,13 @@ struct query_less
     bool operator() (queryKey e1, queryKey e2) const;
 };
 
+struct ci_comp
+{
+    bool operator()(const headerName& lhs, const headerName& rhs) const;
+};
+
 using query = std::map<queryKey, queryValue, query_less>;
+using headers = std::map<headerName, headerValue, ci_comp>;
 
 
 
@@ -86,8 +94,8 @@ namespace pml::restgoose
         headerValue contentType;                            /** The content type that is being sent back **/
         textData data;                                      /** Any plain text data to send back **/
         bool bFile;                                         /** If true then a file is being sent back and data is the location of the file **/
-        std::map<headerName, headerValue> mHeaders;         /** overides the default headers sent by the server **/
-        std::map<headerName, headerValue> mExtraHeaders;    /** extra headers to send as well as the default headers **/
+        headers mHeaders;         /** overides the default headers sent by the server **/
+        headers mExtraHeaders;    /** extra headers to send as well as the default headers **/
     };
 
     struct RG_EXPORT clientResponse
@@ -98,7 +106,7 @@ namespace pml::restgoose
         unsigned long nBytesReceived=0;
         bool bBinary=false;
         textData data{std::string()};
-        std::map<headerName, headerValue> mHeaders;
+        headers mHeaders;
 
         enum enumResponse {kText, kFile, kAuto};
         enum enumError {kErrorSetup, kErrorTime, kErrorConnection, kErrorReply, kErrorFileRead, kErrorFileWrite, kUserCancelled};

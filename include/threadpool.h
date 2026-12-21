@@ -1,12 +1,12 @@
 #ifndef PML_RESTGOOSE_THREADPOOL
 #define PML_RESTGOOSE_THREADPOOL
 
-#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "dllexport.h"
@@ -31,9 +31,9 @@ namespace pml::restgoose
              * @tparam FunctionType 
              * @param[in] f 
              */
-            template<typename FunctionType> void Submit(FunctionType f)
+            template<typename FunctionType> bool Submit(FunctionType f)
             {
-                m_work_queue.push(std::function<void()>(f));
+                return m_work_queue.push(std::function<void()>(std::move(f)));
             }
 
             /**
@@ -44,9 +44,9 @@ namespace pml::restgoose
              * @param[in] func 
              * @param[in] args 
              */
-            template<typename Callable, typename... Args> void Submit(Callable&& func, Args&&... args)
+            template<typename Callable, typename... Args> bool Submit(Callable&& func, Args&&... args)
             {
-                Submit([=]{func(args...);});
+                return Submit([=]{func(args...);});
             }
 
             /**
@@ -78,7 +78,6 @@ namespace pml::restgoose
 
             void WorkerThread();
 
-            std::atomic_bool m_bDone = ATOMIC_VAR_INIT(false);
             threadsafe_queue<std::function<void()>> m_work_queue;
             std::vector<std::thread> m_vThreads;
     };

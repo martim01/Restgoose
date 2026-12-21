@@ -28,7 +28,7 @@ namespace pml::restgoose
             *   @param[in] mExtraHeaders map of extra headers to send.
             *   @param[in] eResponse one of clientResponse::enumResponse::TEXT, FILE or AUTO, decides whether the response data should be saved to a file or stored in the clientResponse data variable. If set to AUTO then the content-type header is looked at.
             **/
-            HttpClient(const httpMethod& method, const endpoint& target, const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClient(const httpMethod& method, const endpoint& target, const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
 
             /** @brief Constructor - creates an HttpClient object that sends JSON formatted data to the server
             *   @param[in] method the HTTP action - one of POST, PUT, PATCH
@@ -37,7 +37,7 @@ namespace pml::restgoose
             *   @param[in] mExtraHeaders map of extra headers to send.
             *   @param[in] eResponse one of clientResponse::enumResponse::TEXT, FILE or AUTO, decides whether the response data should be saved to a file or stored in the clientResponse data variable. If set to AUTO then the content-type header is looked at.
             **/
-            HttpClient(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClient(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
 
             /** @brief Constructor - creates an HttpClient object that sends arbitrary formatted data to the server
             *   @param[in] method the HTTP action - one of POST, PUT, PATCh
@@ -47,7 +47,7 @@ namespace pml::restgoose
             *   @param[in] mExtraHeaders map of extra headers to send.
             *   @param[in] eResponse one of clientResponse::enumResponse::TEXT, FILE or AUTO, decides whether the response data should be saved to a file or stored in the clientResponse data variable. If set to AUTO then the content-type header is looked at.
             **/
-            HttpClient(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType = headerValue("text/plain"), const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClient(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType = headerValue("text/plain"), const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
 
             /** @brief Constructor - creates an HttpClient object that will upload a file to the server
             *   @param[in] method the HTTP action - one of POST, PUT, PATCH
@@ -58,7 +58,7 @@ namespace pml::restgoose
             *   @param[in] mExtraHeaders map of extra headers to send.
             *   @param[in] eResponse one of clientResponse::enumResponse::TEXT, FILE or AUTO, decides whether the response data should be saved to a file or stored in the clientResponse data variable. If set to AUTO then the content-type header is looked at.
             **/
-            HttpClient(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType = headerValue("application/octet-stream"), const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClient(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType = headerValue("application/octet-stream"), const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
 
             /** @brief Constructor - creates an HttpClient object that sends multipart/form data to the server
             *   @param[in] method the HTTP action - one of POST, PUT, PATCH
@@ -68,13 +68,13 @@ namespace pml::restgoose
             *   @param[in] mExtraHeaders map of extra headers to send.
             *   @param[in] eResponse one of clientResponse::enumResponse::TEXT, FILE or AUTO, decides whether the response data should be saved to a file or stored in the clientResponse data variable. If set to AUTO then the content-type header is looked at.
             **/
-            HttpClient(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto); //multipart
+            HttpClient(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto); //multipart
             ~HttpClient();
 
             /** @brief The function that attempts to connect to the server, send any data and retrieve any response. This is a synchronous function
             *   @param[in] connectionTimeout the amount of time to wait for a connection to the server to be accepted before giving up
             *   @param[in] processTimeout the amount of time to wait for the whole connect, send, receive procedure to take place. If set to 0 then the timeout is ignored
-            *   @return clientResponse a clientResponse object containing the HTTP repsonse code and any data sent from the server
+            *   @return A response reference. A successful run's response is owned by the client and may be changed by a subsequent run; copy it before reusing the client. A busy client returns kErrorSetup.
             **/
             const clientResponse& Run(const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000)) const;
 
@@ -85,9 +85,9 @@ namespace pml::restgoose
             *   @param[in] connectionTimeout the amount of time to wait for a connection to the server to be accepted before giving up
             *   @param[in] processTimeout the amount of time to wait for the whole connect, send, receive procedure to take place. If set to 0 then the timeout is ignored
             *   @param[in] delay the amount of time to wait before running the function. This wait time may be longer depending on thread allocation.
-            *   @return clientResponse a clientResponse object containing the HTTP repsonse code and any data sent from the server
+            *   @return bool true if the task was successfully scheduled, false otherwise
             **/
-            void Run(const std::function<void(const clientResponse&, unsigned int, const std::string& )>& pCallback, unsigned int nRunId, const std::string& sUserData, const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& delay = std::chrono::milliseconds(0)) const;
+            bool Run(const std::function<void(const clientResponse&, unsigned int, const std::string& )>& pCallback, unsigned int nRunId, const std::string& sUserData, const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& delay = std::chrono::milliseconds(0)) const;
 
 
             /** @brief The function that attempts to connect to the server, send any data and retrieve any response. This is an asynchronous function
@@ -96,9 +96,9 @@ namespace pml::restgoose
             *   @param[in] connectionTimeout the amount of time to wait for a connection to the server to be accepted before giving up
             *   @param[in] processTimeout the amount of time to wait for the whole connect, send, receive procedure to take place. If set to 0 then the timeout is ignored
             *   @param[in] delay the amount of time to wait before running the function. This wait time may be longer depending on thread allocation.
-            *   @return clientResponse a clientResponse object containing the HTTP repsonse code and any data sent from the server
+            *   @return bool true if the task was successfully scheduled, false otherwise
             **/
-            void Run(const std::function<void(const clientResponse&, unsigned int)>& pCallback, unsigned int nRunId, const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& delay = std::chrono::milliseconds(0)) const;
+            bool Run(const std::function<void(const clientResponse&, unsigned int)>& pCallback, unsigned int nRunId, const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& delay = std::chrono::milliseconds(0)) const;
 
             /** @brief Sets a callback function that is called every time a "chunk" of data is sent to the server. This is useful for showing the progress of large uploads
             *   @param[in] pCallback the callback function. It is passed two values: the first is the number of bytes uploaded and the second the total number of bytes that will be uploaded
@@ -205,7 +205,7 @@ namespace pml::restgoose
             *   @param[in] mHeaders a map of header name, header value
             *   @return bool false if already called Run with a callback funtion
             **/
-            bool AddHeaders(const std::map<headerName, headerValue>& mHeaders) const;
+            bool AddHeaders(const headers& mHeaders) const;
 
             /** @brief Set the expected format of the response from the server
             *   @param[in] eResponse the expected format
@@ -228,6 +228,7 @@ namespace pml::restgoose
 
         private:
             std::shared_ptr<HttpClientImpl> m_pImpl;
+            
     };
 }
 

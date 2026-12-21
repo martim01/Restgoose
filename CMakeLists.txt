@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20 FATAL_ERROR)
 include(${CMAKE_SOURCE_DIR}/addexternal.cmake)
-project(restgoose LANGUAGES CXX C VERSION 3.9.0)
+project(restgoose LANGUAGES CXX C VERSION 3.10.0)
 set(RESTGOOSE_VERSION "${PROJECT_VERSION}" CACHE INTERNAL "restgoose version")
 
 option(RESTGOOSE_BUILD_TESTS "Build restgoose test executables" OFF)
@@ -50,15 +50,17 @@ include_directories(${DIR_MONGOOSE}
                     "include")
 
 
-SET(SOURCES "src/RestGoose.cpp" "src/mongooseserver.cpp" "src/rgutils.cpp" "src/websocketclient.cpp" "src/websocketclientimpl.cpp"
+SET(SOURCES "src/RestGoose.cpp" "src/asyncguard.cpp" "src/mongooseserver.cpp" "src/rgutils.cpp" "src/websocketclient.cpp" "src/websocketclientimpl.cpp"
  "src/httpclientimpl.cpp" "src/httpclient.cpp" "src/response.cpp" "src/threadpool.cpp" ${CMAKE_BINARY_DIR}/src/restgoose_version.cpp
  "${DIR_MONGOOSE}/mongoose.c")
+
+set(CMAKE_CXX_STANDARD 17)
 
 add_library(restgoose SHARED ${SOURCES})
 target_include_directories(restgoose PUBLIC ${CMAKE_BINARY_DIR}/include)
 set_target_properties(restgoose PROPERTIES DEBUG_POSTFIX "d")
 
-set(CMAKE_CXX_STANDARD 17)
+
 
 list(APPEND flags "-fPIC" "-Wall" "-fpermissive")
 

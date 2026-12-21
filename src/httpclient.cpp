@@ -11,31 +11,31 @@ namespace pml::restgoose{
 
 HttpClient::~HttpClient()=default;
 
-HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_pImpl(std::shared_ptr<HttpClientImpl>(new HttpClientImpl(method, target, mExtraHeaders, eResponse)))  //using new as constructor is private
 {
 
 }
 
-HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_pImpl(std::shared_ptr<HttpClientImpl>(new HttpClientImpl(method, target, jsData, mExtraHeaders, eResponse)))
 {
 
 }
 
-HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_pImpl(std::shared_ptr<HttpClientImpl>(new HttpClientImpl(method, target,data, contentType, mExtraHeaders, eResponse)))
 {
 
 }
 
-HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse) :
+HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType, const headers& mExtraHeaders, clientResponse::enumResponse eResponse) :
     m_pImpl(std::shared_ptr<HttpClientImpl>(new HttpClientImpl(method, target, filename, filepath, contentType, mExtraHeaders, eResponse)))
 {
 
 }
 
-HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const std::map<headerName, headerValue>& mExtraHeaders, clientResponse::enumResponse eResponse)  :
+HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const headers& mExtraHeaders, clientResponse::enumResponse eResponse)  :
     m_pImpl(std::shared_ptr<HttpClientImpl>(new HttpClientImpl(method, target, vData,  mExtraHeaders, eResponse)))
 {
 
@@ -43,31 +43,64 @@ HttpClient::HttpClient(const httpMethod& method, const endpoint& target, const s
 
 const clientResponse& HttpClient::Run(const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout) const
 {
+    if(!m_pImpl->Queue())
+    {
+        static const clientResponse busyResponse = []
+        {
+            clientResponse response;
+            response.nHttpCode = clientResponse::kErrorSetup;
+            return response;
+        }();
+        return busyResponse;
+    }
     return m_pImpl->Run(connectionTimeout, processTimeout);
 }
 
-void HttpClient::Run(const std::function<void(const clientResponse&, unsigned int, const std::string& )>& pCallback, unsigned int nRunId, const std::string& sUser, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout, const std::chrono::milliseconds& delay) const
+bool HttpClient::Run(const std::function<void(const clientResponse&, unsigned int, const std::string& )>& pCallback, unsigned int nRunId, const std::string& sUser, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout, const std::chrono::milliseconds& delay) const
 {
+    if(!m_pImpl->Queue())
+    {
+        pml::log::warning("pml::restgoose") << "HttpClient::Run - already queued";
+        return false;
+    }
 
-    ThreadPool::Get().Submit([=, pImpl=m_pImpl]
-                             {
-                                pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::Run #" << nRunId;
-                                std::this_thread::sleep_for(delay);
-                                pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::RunAsync " << nRunId;
-                                pImpl->RunAsync(pCallback, nRunId, sUser, connectionTimeout, processTimeout);
-                            });
+    if(ThreadPool::Get().Submit([=, pImpl=m_pImpl]
+    {
+        pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::Run #" << nRunId;
+        std::this_thread::sleep_for(delay);
+        pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::RunAsync " << nRunId;
+        pImpl->RunAsync(pCallback, nRunId, sUser, connectionTimeout, processTimeout);
+    }) == false)
+    {
+        pml::log::error("pml::restgoose") << "HttpClient::Run failed to submit to thread pool";
+
+        m_pImpl->Unqueue();
+        return false;
+    }
+    return true;
 }
 
-void HttpClient::Run(const std::function<void(const clientResponse&, unsigned int)>& pCallback, unsigned int nRunId, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout, const std::chrono::milliseconds& delay) const
+bool HttpClient::Run(const std::function<void(const clientResponse&, unsigned int)>& pCallback, unsigned int nRunId, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout, const std::chrono::milliseconds& delay) const
 {
+    if(!m_pImpl->Queue())
+    {
+        pml::log::warning("pml::restgoose") << "HttpClient::Run - already queued";
+        return false;
+    }
+    if(ThreadPool::Get().Submit([=, pImpl=m_pImpl]
+    {
+        pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::Run #" << nRunId;
+        std::this_thread::sleep_for(delay);
+        pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::RunAsync " << nRunId;
+        pImpl->RunAsync(pCallback, nRunId, connectionTimeout, processTimeout);
+    }) == false)
+    {
+        pml::log::error("pml::restgoose") << "HttpClient::Run failed to submit to thread pool";
 
-    ThreadPool::Get().Submit([=, pImpl=m_pImpl]
-                             {
-                                pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::Run #" << nRunId;
-                                std::this_thread::sleep_for(delay);
-                                pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "HttpClient::RunAsync " << nRunId;
-                                pImpl->RunAsync(pCallback, nRunId, connectionTimeout, processTimeout);
-                            });
+        m_pImpl->Unqueue();
+        return false;
+    }
+    return true;
 }
 
 void HttpClient::SetUploadProgressCallback(const std::function<void(unsigned long, unsigned long)>& pCallback) const
@@ -135,7 +168,7 @@ bool HttpClient::SetPartData(const std::vector<partData>& vData) const
     return m_pImpl->SetPartData(vData);
 }
 
-bool HttpClient::AddHeaders(const std::map<headerName, headerValue>& mHeaders) const
+bool HttpClient::AddHeaders(const headers& mHeaders) const
 {
     return m_pImpl->AddHeaders(mHeaders);
 }

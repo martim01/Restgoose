@@ -96,6 +96,18 @@ def main():
             run(f"http://127.0.0.1:{port}/fragmented")
         print("PASS: direct fragmented response")
 
+        def busy_request(connection):
+            origin_request(connection, "/busy", b"payload")
+            reply(connection)
+
+        with server(busy_request, connections=2) as port:
+            result = subprocess.run(
+                [sys.argv[1], f"http://127.0.0.1:{port}/busy", "", "", "", "payload", "busy"],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            assert result.stdout.strip() == "busy regression passed", (result.stdout, result.stderr)
+        print("PASS: busy synchronous runs and queued cancellation preserve responses")
+
         def secure_direct(connection):
             with tls.wrap_socket(connection, server_side=True) as secure:
                 direct(secure)

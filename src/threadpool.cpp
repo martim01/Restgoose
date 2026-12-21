@@ -55,7 +55,6 @@ ThreadPool::~ThreadPool()
 void ThreadPool::Stop()
 {
     pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "ThreadPool - Stop";
-    m_bDone = true;
     m_work_queue.exit();
     for(auto& th : m_vThreads)
     {
@@ -67,14 +66,22 @@ void ThreadPool::Stop()
 
 void ThreadPool::WorkerThread()
 {
-    while(!m_bDone)
+    while(true) // Loop until explicitly broken
     {
-        std::function<void()> task;
-        pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "ThreadPool - wait_and_pop";
-        if(m_work_queue.wait_and_pop(task))
+        try
         {
+            std::function<void()> task;
+            pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "ThreadPool - wait_and_pop";
+            if(!m_work_queue.wait_and_pop(task))
+            {
+                break;
+            }
             pml::log::log(pml::log::Level::kTrace, "pml::restgoose") << "ThreadPool - task()";
             task();
+        }
+        catch(std::exception& e)
+        {
+            pml::log::log(pml::log::Level::kWarning, "pml::restgoose") << "ThreadPool - WorkerThread exception: " << e.what();
         }
     }
 }

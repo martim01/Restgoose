@@ -147,24 +147,68 @@ std::vector<partData> create_part_data(const mg_str& str, const headerValue& con
 
 partData create_part_data(const mg_http_part& mgpart, const headerValue& )
 {
-    partData part(partName(std::string(mgpart.name.buf, mgpart.name.len)), textData(std::string(mgpart.filename.buf, mgpart.filename.len)), create_tmp_file_name("/tmp"));
+    const std::string name(mgpart.name.buf, mgpart.name.len);
+    const std::string filename(mgpart.filename.buf, mgpart.filename.len);
+    const std::string body(mgpart.body.buf, mgpart.body.len);
+    partData part{partName(name), textData(filename)};
 
-    if(part.filepath.empty() == false)
+    if(filename.empty())
     {
-        std::ofstream ofs;
-        ofs.open(part.filepath.string());
-        if(ofs.is_open())
-        {
-            ofs.write(mgpart.body.buf, mgpart.body.len);
-            ofs.close();
-        }
+        part.data = textData(body);
+        return part;
     }
-    else
+
+    part.filepath = create_tmp_file_name(std::filesystem::temp_directory_path());
+    if(part.filepath.empty())
     {
-        part.data = textData(std::string(mgpart.body.buf, mgpart.body.buf+mgpart.body.len));
+        pml::log::error("pml::restgoose") << "Could not create a temporary file for multipart upload";
+        part.data = textData(body);
+        return part;
+    }
+
+    std::ofstream file(part.filepath, std::ios::binary | std::ios::trunc);
+    if(file)
+    {
+        file.write(body.data(), static_cast<std::streamsize>(body.size()));
+        file.close();
+    }
+    if(!file)
+    {
+        std::error_code errorCode;
+        std::filesystem::remove(part.filepath, errorCode);
+        part.filepath.clear();
+        part.data = textData(body);
+        pml::log::error("pml::restgoose") << "Could not write temporary multipart file";
     }
     return part;
 }
+
+class TemporaryPartFiles
+{
+    public:
+        explicit TemporaryPartFiles(const std::vector<partData>& parts)
+        {
+            for(const auto& part : parts)
+            {
+                if(part.filepath.empty() == false)
+                {
+                    m_paths.push_back(part.filepath);
+                }
+            }
+        }
+
+        ~TemporaryPartFiles()
+        {
+            for(const auto& path : m_paths)
+            {
+                std::error_code errorCode;
+                std::filesystem::remove(path, errorCode);
+            }
+        }
+
+    private:
+        std::vector<std::filesystem::path> m_paths;
+};
 
 
 std::string decode_query_string(mg_http_message const* pMessage)
@@ -221,10 +265,16 @@ void ev_handler(mg_connection *pConnection, int nEvent, void* pData)
 }
 
 
-void MongooseServer::EventWebsocketOpen(mg_connection const*, int , void* )
+void MongooseServer::EventWebsocketOpen(mg_connection const* pConnection, int , void* )
 {
     pml::log::trace("pml::restgoose") << "EventWebsocketOpen";
-    m_nWebsocketConnections++;
+    std::scoped_lock lock(m_mutexSubscribers);
+    if(auto itSub = m_mSubscribers.find(const_cast<mg_connection*>(pConnection));
+       itSub != m_mSubscribers.end() && !itSub->second.bCounted)
+    {
+        itSub->second.bCounted = true;
+        ++m_nWebsocketConnections;
+    }
 }
 
 bool MongooseServer::AuthenticateWebsocket(const subscriber& sub, const Json::Value& jsData)
@@ -412,7 +462,6 @@ void MongooseServer::DoWebsocketAuthentication(mg_connection* pConnection, subsc
     else
     {
         pml::log::log(pml::log::Level::kDebug) << "Websocket subscriber not authenticated: close";
-        m_mSubscribers.erase(pConnection);
         pConnection->is_closing = 1;
     }
 }
@@ -439,7 +488,6 @@ void MongooseServer::HandleInternalWebsocketMessage(mg_connection* pConnection, 
         else
         {
             pml::log::warning("pml::restgoose") << "Websocket subscriber: " << sub.peer << " attempted to send data before authenticating. " << " Close the connection";
-            m_mSubscribers.erase(pConnection);
             pConnection->is_closing = 1;
         }
     }
@@ -462,7 +510,11 @@ void MongooseServer::HandleExternalWebsocketMessage(mg_connection* pConnection, 
 
         if(fnMessage)
         {
-            fnMessage(sub.theEndpoint, jsData);
+            if(fnMessage(sub.theEndpoint, jsData) == false)
+            {
+                //a false return means close the websocket
+                pConnection->is_closing = 1;
+            }
         }
         else
         {
@@ -472,8 +524,6 @@ void MongooseServer::HandleExternalWebsocketMessage(mg_connection* pConnection, 
     else
     {
         pml::log::warning("pml::restgoose") << "Websocket subscriber: " << sub.peer << " attempted to send data before authenticating. " <<  " Close the connection";
-        std::scoped_lock lgSubscribers(m_mutexSubscribers);
-        m_mSubscribers.erase(pConnection);
         pConnection->is_closing = 1;
     }
 }
@@ -539,22 +589,28 @@ void MongooseServer::EventWebsocketCtl(mg_connection *pConnection, int , void* p
 
 void MongooseServer::CloseWebsocket(mg_connection* pConnection)
 {
-    m_nWebsocketConnections--;
     endpoint theEndpoint("");
     ipAddress peer("");
     bool bHasSubData = false;
+    bool bWasCounted = false;
     {
         std::scoped_lock lgSubscribers(m_mutexSubscribers);
         if(auto itSub = m_mSubscribers.find(pConnection); itSub != m_mSubscribers.end())
         {
             theEndpoint = itSub->second.theEndpoint;
             peer = itSub->second.peer;
+            bWasCounted = itSub->second.bCounted;
             bHasSubData = true;
+            m_mSubscribers.erase(itSub);
         }
-        m_mSubscribers.erase(pConnection);
     }
 
-    if(bHasSubData)
+    if(bWasCounted)
+    {
+        --m_nWebsocketConnections;
+    }
+
+    if(bHasSubData && bWasCounted)
     {
         std::function<void(const endpoint&, const ipAddress&)> fnClose;
         {
@@ -997,11 +1053,14 @@ bool MongooseServer::FindAndTriggerEndpointCallback(mg_connection* pConnection,c
     {
         if(callback.second == false)
         {
-            DoReply(pConnection, callback.first(extract_query(pMessage), create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type"))), thePoint.second, user));
+            auto data = create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type")));
+            TemporaryPartFiles temporaryFiles(data);
+            DoReply(pConnection, callback.first(extract_query(pMessage), data, thePoint.second, user));
         }
         else
         {
-            DoReplyThreaded(pConnection, extract_query(pMessage), create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type"))), thePoint, user);
+            auto data = create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type")));
+            DoReplyThreaded(pConnection, extract_query(pMessage), data, thePoint, user);
         }
     }
 
@@ -1029,12 +1088,14 @@ bool MongooseServer::FindAndTriggerEndpointExCallback(mg_connection* pConnection
     {
         if(callback.second == false)
         {
-            DoReply(pConnection, 
-                    callback.first(extract_query(pMessage), create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type"))), pathSegments, user));
+            auto data = create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type")));
+            TemporaryPartFiles temporaryFiles(data);
+            DoReply(pConnection, callback.first(extract_query(pMessage), data, pathSegments, user));
         }
         else
         {
-            DoReplyExThreaded(pConnection, extract_query(pMessage), create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type"))), thePoint, user);
+            auto data = create_part_data(pMessage->body, get_header(pMessage, headerName("Content-Type")));
+            DoReplyExThreaded(pConnection, extract_query(pMessage), data, thePoint, user);
         }
     }
 
@@ -1044,12 +1105,26 @@ bool MongooseServer::FindAndTriggerEndpointExCallback(mg_connection* pConnection
 
 void MongooseServer::DoReplyThreaded(mg_connection* pConnection,const query& theQuery, const std::vector<partData>& theData, const methodpoint& thePoint, const userName& theUser)
 {
+    auto ticket = m_asyncGuard.Acquire();
+    if(!ticket)
     {
-        std::scoped_lock lgQueue(m_mutexConnectionQueue);
-        m_mConnectionQueue.try_emplace(pConnection /* emplacing a default constructed object */);
+        SendError(pConnection, "Server is shutting down", 503);
+        return;
     }
 
-    ThreadPool::Get().Submit([this, pConnection, theQuery, theData, thePoint, theUser]()
+    const auto connectionId = pConnection->id;
+    auto temporaryFiles = std::make_shared<TemporaryPartFiles>(theData);
+    {
+        std::scoped_lock lgQueue(m_mutexConnectionQueue);
+        if(m_bManagerStopped)
+        {
+            SendError(pConnection, "Server is shutting down", 503);
+            return;
+        }
+        m_mConnectionQueue.try_emplace(connectionId);
+    }
+
+    const bool submitted = ThreadPool::Get().Submit([this, connectionId, ticket, temporaryFiles, theQuery, theData, thePoint, theUser]()
     {
         std::function<response(const query&, const std::vector<partData>&, const endpoint&, const userName&)> fnCallback;
         {
@@ -1068,25 +1143,46 @@ void MongooseServer::DoReplyThreaded(mg_connection* pConnection,const query& the
 
         {
             std::scoped_lock lgQueue(m_mutexConnectionQueue);
-            auto itQueue = m_mConnectionQueue.find(pConnection);
-            if(itQueue != m_mConnectionQueue.end())
+            auto itQueue = m_mConnectionQueue.find(connectionId);
+            if(!m_bManagerStopped && itQueue != m_mConnectionQueue.end())
             {
                 itQueue->second.push(theResponse);
+                mg_wakeup(&m_mgr, connectionId, nullptr, 0 /* No data */);
             }
         }
-
-        mg_wakeup(&m_mgr, pConnection->id, nullptr, 0 /* No data */);
     });
+    if(!submitted)
+    {
+        {
+            std::scoped_lock lock(m_mutexConnectionQueue);
+            m_mConnectionQueue.erase(connectionId);
+        }
+        SendError(pConnection, "Server is shutting down", 503);
+    }
 }
 
 void MongooseServer::DoReplyExThreaded(mg_connection* pConnection, const query& theQuery, const std::vector<partData>& theData, const methodpoint& thePoint, const userName& theUser)
 {
+    auto ticket = m_asyncGuard.Acquire();
+    if(!ticket)
     {
-        std::scoped_lock lgQueue(m_mutexConnectionQueue);
-        m_mConnectionQueue.try_emplace(pConnection /* emplacing a default constructed object */);
+        SendError(pConnection, "Server is shutting down", 503);
+        return;
     }
 
-    ThreadPool::Get().Submit([this, pConnection, theQuery, theData, thePoint, theUser]()
+    const auto connectionId = pConnection->id;
+    auto temporaryFiles = std::make_shared<TemporaryPartFiles>(theData);
+    {
+        std::scoped_lock lgQueue(m_mutexConnectionQueue);
+        if(m_bManagerStopped)
+        {
+            SendError(pConnection, "Server is shutting down", 503);
+            return;
+        }
+        m_mConnectionQueue.try_emplace(connectionId);
+    }
+
+    const bool submitted = ThreadPool::Get().Submit([this, connectionId, ticket, temporaryFiles, theQuery, theData, thePoint, theUser]()
     {
         std::function<response(const query&, const std::vector<partData>&, const std::vector<std::string>&, const userName&)> fnCallback;
         std::vector<std::string> vMatchedWildSegments;
@@ -1110,15 +1206,22 @@ void MongooseServer::DoReplyExThreaded(mg_connection* pConnection, const query& 
 
         {
             std::scoped_lock lgQueue(m_mutexConnectionQueue);
-            auto itQueue = m_mConnectionQueue.find(pConnection);
-            if(itQueue != m_mConnectionQueue.end())
+            auto itQueue = m_mConnectionQueue.find(connectionId);
+            if(!m_bManagerStopped && itQueue != m_mConnectionQueue.end())
             {
                 itQueue->second.push(theResponse);
+                mg_wakeup(&m_mgr, connectionId, nullptr, 0 /* No data */);
             }
         }
-
-        mg_wakeup(&m_mgr, pConnection->id, nullptr, 0 /* No data */);
     });
+    if(!submitted)
+    {
+        {
+            std::scoped_lock lock(m_mutexConnectionQueue);
+            m_mConnectionQueue.erase(connectionId);
+        }
+        SendError(pConnection, "Server is shutting down", 503);
+    }
 }
 
 void MongooseServer::EventHttpApiMultipart(mg_connection *pConnection, mg_http_message* pMessage, const methodpoint& thePoint)
@@ -1220,7 +1323,7 @@ void MongooseServer::HandleEvent(mg_connection *pConnection, int nEvent, void* p
             {
                 m_mFileDownloads.erase(pConnection);
                 std::scoped_lock lgQueue(m_mutexConnectionQueue);
-                m_mConnectionQueue.erase(pConnection);
+                m_mConnectionQueue.erase(pConnection->id);
             }
             break;
         case MG_EV_WAKEUP:    //this gets called each loop
@@ -1233,7 +1336,7 @@ void MongooseServer::HandleEvent(mg_connection *pConnection, int nEvent, void* p
 void MongooseServer::HandleThreadedMessage(mg_connection* pConnection)
 {
     std::scoped_lock lgQueue(m_mutexConnectionQueue);
-    auto itQueue = m_mConnectionQueue.find(pConnection);
+    auto itQueue = m_mConnectionQueue.find(pConnection->id);
     if(itQueue != m_mConnectionQueue.end())
     {
         response theResponse;
@@ -1305,6 +1408,11 @@ MongooseServer::MongooseServer()
 MongooseServer::~MongooseServer()
 {
     Stop();
+    if(m_bManagerInitialized)
+    {
+        mg_mgr_free(&m_mgr);
+        m_bManagerInitialized = false;
+    }
 }
 
 bool MongooseServer::Init(const std::filesystem::path& ca, const std::filesystem::path& cert, const std::filesystem::path& key, const ipAddress& addr, unsigned short nPort, const endpoint& apiRoot, bool bEnableWebsocket, bool bSendPings)
@@ -1338,6 +1446,7 @@ bool MongooseServer::Init(const std::filesystem::path& ca, const std::filesystem
     s_ServerOpts.root_dir = ".";
 
     mg_mgr_init(&m_mgr);
+    m_bManagerInitialized = true;
     
     mg_wakeup_init(&m_mgr); //init multithreaded wakeup
 
@@ -1409,17 +1518,27 @@ void MongooseServer::Loop()
                 SendWSQueue();
             }
         }
-        mg_mgr_free(&m_mgr);
     }
     else
     {
         pml::log::error("pml::restgoose") << "Could not start webserver";
     }
 
+    {
+        std::scoped_lock lock(m_mutexConnectionQueue);
+        m_bManagerStopped = true;
+    }
+    if(m_bManagerInitialized)
+    {
+        mg_mgr_free(&m_mgr);
+        m_bManagerInitialized = false;
+    }
+
 }
 
 void MongooseServer::Stop()
 {
+    m_asyncGuard.BeginShutdown();
     m_bLoop = false;
     if(m_pThread)
     {

@@ -10,6 +10,14 @@
 #include <sstream>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "log.h"
 
@@ -21,15 +29,38 @@ namespace pml::restgoose
 
 std::filesystem::path create_tmp_file_name(const std::filesystem::path& path)
 {
-    std::stringstream sstr;
-    auto tp = std::chrono::system_clock::now();
-    auto seconds = std::chrono::duration_cast<std::chrono::seconds>(tp.time_since_epoch());
-    sstr << seconds.count();
-    sstr << "_" << (std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count()%1000000000);
+#ifdef _WIN32
+    std::wstring directory = path.wstring();
+    if(directory.empty() == false && directory.back() != L'/' && directory.back() != L'\\')
+    {
+        directory.push_back(L'\\');
+    }
 
-    auto ret = path;
-    ret /= sstr.str();
-    return ret;
+    wchar_t temporaryFile[MAX_PATH + 1]{};
+    if(GetTempFileNameW(directory.c_str(), L"rgs", 0, temporaryFile) == 0)
+    {
+        pml::log::warning("pml::restgoose") << "Could not create temporary file in " << path;
+        return {};
+    }
+    return std::filesystem::path(temporaryFile);
+#else
+    std::string pattern = (path / "restgoose-XXXXXX").string();
+    const int fileDescriptor = mkstemp(pattern.data());
+    if(fileDescriptor == -1)
+    {
+        pml::log::warning("pml::restgoose") << "Could not create temporary file in " << path;
+        return {};
+    }
+
+    if(close(fileDescriptor) != 0)
+    {
+        std::error_code errorCode;
+        std::filesystem::remove(pattern, errorCode);
+        pml::log::warning("pml::restgoose") << "Could not close temporary file " << pattern;
+        return {};
+    }
+    return std::filesystem::path(pattern);
+#endif
 }
 
 std::vector<std::string> split_string(const std::string& str, char cSplit, size_t nMax)

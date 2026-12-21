@@ -1,10 +1,12 @@
 #ifndef PML_RESTGOOSE_THREADSAFEQUEUE
 #define PML_RESTGOOSE_THREADSAFEQUEUE
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <utility>
 
 
 namespace pml::restgoose
@@ -21,18 +23,23 @@ namespace pml::restgoose
             m_data_queue=other.m_data_queue;
         }
 
-        void push(T new_value)
+        bool push(T new_value)
         {
             std::lock_guard<std::mutex> lk(m_mut);
-            m_data_queue.push(new_value);
+            if(m_exit)
+            {
+                return false;
+            }
+            m_data_queue.push(std::move(new_value));
             m_data_cond.notify_one();
+            return true;
         }
 
         bool wait_and_pop(T& value)
         {
             std::unique_lock<std::mutex> lk(m_mut);
             m_data_cond.wait(lk,[this]{return !m_data_queue.empty() || m_exit;});
-            if(!m_exit)
+            if(!m_data_queue.empty())
             {
                 value=m_data_queue.front();
                 m_data_queue.pop();
@@ -45,7 +52,7 @@ namespace pml::restgoose
         {
             std::unique_lock<std::mutex> lk(m_mut);
             m_data_cond.wait(lk,[this]{return !m_data_queue.empty() || m_exit; });
-            if(!m_exit)
+            if(!m_data_queue.empty())
             {
                 std::shared_ptr<T> res(std::make_shared<T>(m_data_queue.front()));
                 m_data_queue.pop();
@@ -69,7 +76,7 @@ namespace pml::restgoose
             std::unique_lock<std::mutex> lk(m_mut);
             m_data_cond.wait_for(lk, waitfor, [this]{return !m_data_queue.empty() || m_exit; });
 
-            if(m_exit || m_data_queue.empty())
+            if(m_data_queue.empty())
                 return false;
             value=m_data_queue.front();
             m_data_queue.pop();
@@ -94,7 +101,10 @@ namespace pml::restgoose
 
         void exit()
         {
-            m_exit = true;
+            {
+                std::lock_guard<std::mutex> lk(m_mut);
+                m_exit = true;
+            }
             m_data_cond.notify_all();
         }
 

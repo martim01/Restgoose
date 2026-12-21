@@ -22,6 +22,7 @@ extern "C" {
 }
 
 #include "concurrentqueue.h"
+#include "restgoose_asyncguard.h"
 #include "namedtype.h"
 #include "response.h"
 #include "threadsafequeue.h"
@@ -263,6 +264,7 @@ namespace pml::restgoose
                 query queryParams;
                 bool bAuthenticated = false;
                 bool bPonged = true;
+                bool bCounted = false;
                 std::set<endpoint> setEndpoints;
             };
 
@@ -347,7 +349,7 @@ namespace pml::restgoose
             std::mutex m_mutexWsMessages;
             #endif
             
-            std::map<mg_connection*, threadsafe_queue<response>> m_mConnectionQueue;
+            std::map<unsigned long, threadsafe_queue<response>> m_mConnectionQueue;
 
             mutable std::mutex m_mutexConnectionQueue;
             mutable std::mutex m_mutexSubscribers;
@@ -399,6 +401,10 @@ namespace pml::restgoose
             endpoint m_redirectEndpoint;
 
             std::map<std::string, std::string, std::less<>> m_mPlaceholders;
+
+                bool m_bManagerInitialized{false};
+                bool m_bManagerStopped{false};
+                AsyncGuard m_asyncGuard;
     };
 }
 #endif

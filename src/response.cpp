@@ -12,6 +12,13 @@ bool query_less::operator() (queryKey e1, queryKey e2) const
                                         });
 }
 
+bool ci_comp::operator()(const headerName& lhs, const headerName& rhs) const
+{
+    return std::lexicographical_compare(lhs.Get().begin(), lhs.Get().end(), rhs.Get().begin(), rhs.Get().end(), [](unsigned char a, unsigned char b){
+                                        return toupper(a) < toupper(b);
+                                        });
+}
+
 namespace pml::restgoose
 {
 const httpMethod kGet    = httpMethod("GET");

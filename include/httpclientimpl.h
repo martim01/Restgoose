@@ -22,6 +22,7 @@ struct mg_http_message;
 
 namespace pml::restgoose
 {
+    
     class HttpClientImpl
     {
         friend class HttpClient;
@@ -29,7 +30,7 @@ namespace pml::restgoose
         public:
             ~HttpClientImpl();
 
-            const clientResponse& Run(const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(0));
+            const clientResponse& Run(const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(0), clientResponse* pSnapshot = nullptr);
             void RunAsync(const std::function<void(const clientResponse&, unsigned int, const std::string&)>& pCallback, unsigned int nRunId, const std::string& sUserData, const std::chrono::milliseconds& connectionTimeout = std::chrono::milliseconds(5000), const std::chrono::milliseconds& processTimeout = std::chrono::milliseconds(0));
 
             void RunAsync(const std::function<void(const clientResponse&, unsigned int)>& pCallback, unsigned int nRunId, const std::chrono::milliseconds& connectionTimeout, const std::chrono::milliseconds& processTimeout);
@@ -62,13 +63,15 @@ namespace pml::restgoose
 
         private:
             enum class ProxyState { kNone, kAwaitingConnect, kAwaitingTls, kReady };
+            enum class Status{kIdle, kQueued, kConnecting, kConnected, kSending, kReceiving, kComplete, kRedirecting, kCancelled};
+            bool SetStatusUnlessCancelled(Status status);
 
             HttpClientImpl();
-            HttpClientImpl(const httpMethod& method, const endpoint& target, const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
-            HttpClientImpl(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
-            HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType = headerValue("text/plain"), const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
-            HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType = headerValue("application/octet-stream"), const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
-            HttpClientImpl(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const std::map<headerName, headerValue>& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto); //multipart
+            HttpClientImpl(const httpMethod& method, const endpoint& target, const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClientImpl(const httpMethod& method, const endpoint& target, const Json::Value& jsData, const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& data, const headerValue& contentType = headerValue("text/plain"), const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClientImpl(const httpMethod& method, const endpoint& target, const textData& filename, const std::filesystem::path& filepath, const headerValue& contentType = headerValue("application/octet-stream"), const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto);
+            HttpClientImpl(const httpMethod& method, const endpoint& target, const std::vector<partData>& vData, const headers& mExtraHeaders = {}, clientResponse::enumResponse eResponse=clientResponse::enumResponse::kAuto); //multipart
 
             bool SetCertificateAuthority(const std::filesystem::path& ca);
             bool SetClientCertificate(const std::filesystem::path& cert, const std::filesystem::path& key);
@@ -79,11 +82,18 @@ namespace pml::restgoose
             bool SetData(const textData& data);
             bool SetFile(const textData& filename, const std::filesystem::path& filepath);
             bool SetPartData(const std::vector<partData>& vData);
-            bool AddHeaders(const std::map<headerName, headerValue>& mHeaders);
+            bool AddHeaders(const headers& mHeaders);
             bool SetExpectedResponse(const clientResponse::enumResponse eResponse);
 
-
-
+            bool Queue()
+            {
+                auto expected = Status::kIdle;
+                return m_eStatus.compare_exchange_strong(expected, Status::kQueued, std::memory_order_acq_rel, std::memory_order_acquire);
+            }
+            void Unqueue() { m_eStatus = Status::kIdle; }
+            
+            const clientResponse& GetResponse() const { return m_response; }
+            
             void GetContentHeaders(mg_http_message* pReply);
             void GetResponseCode(mg_http_message* pReply);
 
@@ -100,21 +110,21 @@ namespace pml::restgoose
             unsigned long ComputeAndCacheContentLength();
             unsigned long WorkoutFileSize(const std::filesystem::path& filename);
             void SendRequestHeaders(mg_connection* pConnection, bool bAbsoluteUri);
-            void SetupRedirect();
+            bool SetupRedirect();
 
 
             methodpoint m_point = methodpoint(kGet, endpoint("127.0.0.1"));
             headerValue m_contentType = headerValue("text/plain");
 
             std::vector<partData> m_vPostData;
-            std::map<headerName, headerValue> m_mHeaders;
+            headers m_mHeaders;
             clientResponse::enumResponse m_eResponse = clientResponse::enumResponse::kAuto;
 
             unsigned long m_nContentLength = 0;
             unsigned long m_nBytesSent = 0;
 
-            enum enumStatus{kConnecting, kConnected, kSending, kReceiving, kComplete, kRedirecting};
-            std::atomic<enumStatus> m_eStatus{enumStatus::kConnecting};
+            
+            std::atomic<Status> m_eStatus{Status::kIdle};
             std::chrono::milliseconds m_connectionTimeout;
             std::chrono::milliseconds m_processTimeout;
 
@@ -124,9 +134,6 @@ namespace pml::restgoose
 
             std::ofstream m_ofs;
             std::ifstream m_ifs;
-            unsigned int m_nRunId = 0;
-            std::string m_sUserData;
-
             std::filesystem::path m_ca;
             std::filesystem::path m_cert;
             std::filesystem::path m_key;
@@ -137,10 +144,6 @@ namespace pml::restgoose
 
             std::function<void(unsigned long, unsigned long)> m_pUploadProgressCallback = nullptr;
             std::function<void(unsigned long, unsigned long)> m_pDownloadProgressCallback = nullptr;
-            std::function<void(const clientResponse&, unsigned int, const std::string& )> m_pAsyncCallback = nullptr;
-
-            std::function<void(const clientResponse&, unsigned int)> m_pAsyncCallbackV1 = nullptr;
-
             endpoint m_proxy;
             std::set<endpoint> m_setExcludedEndpoints;
             bool m_bUseProxy{false};
