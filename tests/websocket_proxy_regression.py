@@ -55,6 +55,12 @@ def upgrade(connection, expected_uri, authority, proxy=False):
     payload = receive_exact(connection, 7)
     assert bytes(value ^ mask[index % 4] for index, value in enumerate(payload)) == b"payload"
     connection.sendall(b"\x81\x0cecho:payload")
+    flags, length = receive_exact(connection, 2)
+    assert flags == 0x81 and length == 0x8a, (flags, length)
+    mask = receive_exact(connection, 4)
+    payload = receive_exact(connection, 10)
+    assert bytes(value ^ mask[index % 4] for index, value in enumerate(payload)) == b"after-open"
+    connection.sendall(b"\x81\x0fecho:after-open")
     # Allow the client to consume the echo before this test closes the socket.
     time.sleep(0.1)
 
@@ -68,7 +74,7 @@ def run(target, proxy="", exclusion="", ca="", second=None, error=False):
         assert "opened=0 messages=0 errors=1" in result.stdout, (result.stdout, result.stderr)
     else:
         count = 2 if second else 1
-        assert f"opened={count} messages={count} errors=0" in result.stdout, (result.stdout, result.stderr)
+        assert f"opened={count} messages={count * 2} errors=0" in result.stdout, (result.stdout, result.stderr)
 
 
 def main():

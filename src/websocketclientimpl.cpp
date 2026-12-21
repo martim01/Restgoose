@@ -450,11 +450,9 @@ bool WebSocketClientImpl::SendMessage(const endpoint& theEndpoint, const std::st
     if(auto itConnection = m_mConnection.find(theEndpoint); itConnection != m_mConnection.end())
     {
         itConnection->second.q.push(sMessage);
+        const auto connectionId = itConnection->second.pConnection->id;
         lg.unlock();  //need to unlock before waking up the thread to avoid a deadlock
-        if(m_nPipe != 0)
-        {
-            mg_wakeup(&m_mgr, m_nPipe, nullptr, 0);
-        }
+        mg_wakeup(&m_mgr, connectionId, nullptr, 0);
         return true;
     }
     lg.unlock();

@@ -24,7 +24,7 @@ int main(int argc, char** argv)
             },
             [&](const endpoint&, const std::string& message)
             {
-                if(message == "echo:payload") ++messages;
+                if(message == "echo:payload" || message == "echo:after-open") ++messages;
                 else ++errors;
                 return true;
             }, 10, false);
@@ -52,6 +52,19 @@ int main(int argc, char** argv)
               std::chrono::steady_clock::now() < deadline)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if(messages == static_cast<int>(targets.size()) && errors == 0)
+        {
+            for(const auto& target : targets)
+            {
+                if(!client.Send(target, std::string("after-open"))) ++errors;
+            }
+            const auto followupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while(messages < static_cast<int>(targets.size() * 2) && errors == 0 &&
+                  std::chrono::steady_clock::now() < followupDeadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
         client.Stop();
     }
