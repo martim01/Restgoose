@@ -353,12 +353,18 @@ that callback; copy it to retain it. `Cancel()` requests cancellation of a
 queued or active request, which reports `clientResponse::kUserCancelled` when
 cancellation takes effect.
 
-Redirects preserve `Authorization`, `Cookie`, and `Cookie2` only while the
-scheme, host, and effective port remain unchanged. An origin change removes
-these headers from the client, including for later redirects and runs. Proxy
-authentication is unaffected. Other custom headers, request bodies, and client
-TLS certificates are not automatically removed; avoid placing sensitive data
-in them when following redirects to untrusted origins.
+Redirect handling is configured with `HttpClient::SetRedirectPolicy()` and
+defaults to `RedirectPolicy::kSameOrigin`. Same-origin redirects preserve the
+request headers and body. Cross-origin redirects are returned to the caller
+without being followed by default. `RedirectPolicy::kNever` disables automatic
+redirects entirely.
+
+`RedirectPolicy::kCrossOriginSafe` also follows cross-origin redirects, but
+only for bodyless GET and HEAD requests. On the first cross-origin hop, the
+client removes all custom request headers other than proxy authentication from
+its configuration, and does not send its client TLS certificate on subsequent
+connections in that run. Removed headers remain removed for later redirects
+and runs. Use this policy only when that behavior is acceptable.
 
 #### clientResponse
 A struct containing the data retrieved from an HTTP request. It has the following data members

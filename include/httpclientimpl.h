@@ -49,6 +49,7 @@ namespace pml::restgoose
             void HandleWroteEvent(mg_connection* pConnection, int nBytes);
             void HandleMessageEvent(mg_http_message* pReply);
             void HandleErrorEvent(const char* error);
+            void CompleteRedirectWithoutFollowing();
 
             bool SetBasicAuthentication(const userName& user, const password& pass);
             bool SetBearerAuthentication(const std::string& sToken);
@@ -84,6 +85,7 @@ namespace pml::restgoose
             bool SetPartData(const std::vector<partData>& vData);
             bool AddHeaders(const headers& mHeaders);
             bool SetExpectedResponse(const clientResponse::enumResponse eResponse);
+            bool SetRedirectPolicy(RedirectPolicy policy);
 
             bool Queue()
             {
@@ -100,7 +102,7 @@ namespace pml::restgoose
             void DoLoop(mg_mgr& mgr) const;
             void ResetRunState();
             void ResetConnectionState();
-            void InitTls(mg_connection* pConnection, const endpoint& target);
+            void InitTls(mg_connection* pConnection, const endpoint& target, bool bUseClientCertificate = true);
 
             void HandleSimpleWroteEvent(mg_connection* pConnection);
             void HandleMultipartWroteEvent(mg_connection* pConnection);
@@ -119,6 +121,11 @@ namespace pml::restgoose
             std::vector<partData> m_vPostData;
             headers m_mHeaders;
             clientResponse::enumResponse m_eResponse = clientResponse::enumResponse::kAuto;
+            RedirectPolicy m_redirectPolicy = RedirectPolicy::kSameOrigin;
+            std::string m_sRedirectLocation;
+            std::string m_sRedirectBody;
+            bool m_bRedirectBodyBinary{false};
+            bool m_bUseClientCertificate{true};
 
             unsigned long m_nContentLength = 0;
             unsigned long m_nBytesSent = 0;

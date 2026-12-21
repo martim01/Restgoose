@@ -27,12 +27,24 @@ int main(int argc, char** argv)
         return 3;
     }
     const std::string body(argv[5]);
-    HttpClient client(body.empty() ? kGet : kPost, endpoint(argv[1]), textData(body),
+    const std::string mode = argc == 7 ? argv[6] : "";
+    const httpMethod method = mode == "head" ? httpMethod("HEAD") :
+                              (body.empty() ? kGet : kPost);
+    HttpClient client(method, endpoint(argv[1]), textData(body),
                       headerValue("text/plain"),
                       {{headerName("aUtHoRiZaTiOn"), headerValue("Bearer origin-only")},
                        {headerName("cOoKiE"), headerValue("session=origin-only")},
                        {headerName("Cookie2"), headerValue("legacy=origin-only")},
+                       {headerName("X-Trace"), headerValue("custom-origin-only")},
                        {headerName("pRoXy-AuThOrIzAtIoN"), headerValue("Basic proxy-only")}});
+    if(mode == "never")
+    {
+        client.SetRedirectPolicy(RedirectPolicy::kNever);
+    }
+    else if(mode == "safe" || mode == "repeat" || mode == "head")
+    {
+        client.SetRedirectPolicy(RedirectPolicy::kCrossOriginSafe);
+    }
     client.UseProxy(proxy, std::string(argv[3]).empty() ? std::set<endpoint>{} :
                     std::set<endpoint>{endpoint(argv[3])});
     if(std::string(argv[4]) == "ignore")
@@ -121,7 +133,7 @@ int main(int argc, char** argv)
         return 0;
     }
     const auto& response = client.Run(std::chrono::milliseconds(2000), std::chrono::milliseconds(4000));
-    if(argc == 7 && std::string(argv[6]) == "repeat" && response.nHttpCode == 200)
+    if(mode == "repeat" && response.nHttpCode == 200)
     {
         client.Run(std::chrono::milliseconds(2000), std::chrono::milliseconds(4000));
     }

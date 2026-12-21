@@ -55,12 +55,16 @@ def server(handler, connections=1):
         future.result(timeout=10)
 
 
-def run(target, proxy="", exclusion="", ca="", body="", code=200, expected="ok"):
+def run(target, proxy="", exclusion="", ca="", body="", code=200, expected="ok", mode=""):
+    arguments = [sys.argv[1], target, proxy, exclusion, ca, body]
+    if mode:
+        arguments.append(mode)
     result = subprocess.run(
-        [sys.argv[1], target, proxy, exclusion, ca, body],
+        arguments,
         capture_output=True, text=True, timeout=10, check=True,
     )
-    assert result.stdout.strip() == f"{code}\n{expected}", (result.stdout, result.stderr)
+    expected_output = str(code) if expected == "" else f"{code}\n{expected}"
+    assert result.stdout.rstrip("\r\n") == expected_output, (result.stdout, result.stderr)
 
 
 def origin_request(connection, target, body=b""):
@@ -162,23 +166,84 @@ def main():
             )
             assert result.stdout.strip() == "200\nok", (result.stdout, result.stderr)
         assert redirect_hops == 5
-        print("PASS: redirects strip cross-origin credentials across hops and client reuse")
+        print("PASS: safe redirects strip cross-origin headers across hops and client reuse")
 
-        def network_destination(connection):
-            line, headers, _ = request(connection)
-            assert line == "GET /destination HTTP/1.1"
-            assert not {"authorization", "cookie", "cookie2"} & headers.keys()
-            reply(connection)
+        def cross_origin_redirect(connection):
+            line, _, body = request(connection)
+            assert line == "GET http://origin.invalid/start HTTP/1.1"
+            assert body == b""
+            reply(connection, "302 Found", b"redirect-body",
+                  "Location: http://other.invalid/destination\r\n")
 
-        with server(network_destination) as destination_port:
-            def network_redirect(connection):
-                origin_request(connection, "/start")
-                reply(connection, "302 Found", b"",
-                      f"Location: //127.0.0.1:{destination_port}/destination\r\n")
+        with server(cross_origin_redirect) as port:
+            run("http://origin.invalid/start", f"http://127.0.0.1:{port}",
+                code=302, expected="redirect-body")
+        print("PASS: default same-origin policy returns cross-origin redirect responses")
 
-            with server(network_redirect) as port:
-                run(f"http://127.0.0.1:{port}/start")
-        print("PASS: network-path redirect to a different port strips credentials")
+        def never_redirect(connection):
+            line, _, body = request(connection)
+            assert line == "GET http://origin.invalid/start HTTP/1.1"
+            assert body == b""
+            reply(connection, "302 Found", b"not-followed", "Location: /next\r\n")
+
+        with server(never_redirect) as port:
+            run("http://origin.invalid/start", f"http://127.0.0.1:{port}",
+                code=302, expected="not-followed", mode="never")
+        print("PASS: never policy returns same-origin redirect responses")
+
+        safe_hops = 0
+
+        def safe_redirect(connection):
+            nonlocal safe_hops
+            safe_hops += 1
+            line, headers, body = request(connection)
+            assert body == b""
+            if safe_hops == 1:
+                assert line == "GET http://origin.invalid/start HTTP/1.1"
+                reply(connection, "302 Found", b"", "Location: http://other.invalid/destination\r\n")
+            else:
+                assert line == "GET http://other.invalid/destination HTTP/1.1"
+                assert headers["proxy-authorization"] == "Basic proxy-only"
+                assert not {"authorization", "cookie", "cookie2", "x-trace"} & headers.keys()
+                reply(connection)
+
+        with server(safe_redirect, connections=2) as port:
+            run("http://origin.invalid/start", f"http://127.0.0.1:{port}", mode="safe")
+        assert safe_hops == 2
+        print("PASS: safe policy follows cross-origin GET without custom headers")
+
+        def safe_post_redirect(connection):
+            line, _, body = request(connection)
+            assert line == "POST http://origin.invalid/start HTTP/1.1"
+            assert body == b"payload"
+            reply(connection, "302 Found", b"post-not-followed",
+                  "Location: http://other.invalid/destination\r\n")
+
+        with server(safe_post_redirect) as port:
+            run("http://origin.invalid/start", f"http://127.0.0.1:{port}",
+                body="payload", code=302, expected="post-not-followed", mode="safe")
+        print("PASS: safe policy does not replay a body across origins")
+
+        head_hops = 0
+
+        def safe_head_redirect(connection):
+            nonlocal head_hops
+            head_hops += 1
+            line, headers, body = request(connection)
+            assert body == b""
+            if head_hops == 1:
+                assert line == "HEAD http://origin.invalid/start HTTP/1.1"
+                reply(connection, "302 Found", b"", "Location: http://other.invalid/destination\r\n")
+            else:
+                assert line == "HEAD http://other.invalid/destination HTTP/1.1"
+                assert not {"authorization", "cookie", "cookie2", "x-trace"} & headers.keys()
+                reply(connection, body=b"")
+
+        with server(safe_head_redirect, connections=2) as port:
+            run("http://origin.invalid/start", f"http://127.0.0.1:{port}",
+                code=200, expected="", mode="head")
+        assert head_hops == 2
+        print("PASS: safe policy follows cross-origin HEAD without custom headers")
 
         scheme_hops = 0
 
@@ -202,7 +267,8 @@ def main():
                     reply(secure)
 
         with server(scheme_redirect, connections=2) as port:
-            run("http://localhost:8443/start", f"http://127.0.0.1:{port}", ca=str(certificate))
+            run("http://localhost:8443/start", f"http://127.0.0.1:{port}",
+                ca=str(certificate), mode="safe")
         assert scheme_hops == 2
         print("PASS: scheme change strips credentials while preserving proxy authentication")
 
@@ -225,7 +291,8 @@ def main():
                 reply(connection)
 
         with server(downgrade_redirect, connections=2) as port:
-            run("https://localhost:8443/start", f"http://127.0.0.1:{port}", ca=str(certificate))
+            run("https://localhost:8443/start", f"http://127.0.0.1:{port}",
+                ca=str(certificate), mode="safe")
         assert downgrade_hops == 2
         print("PASS: HTTPS-to-HTTP redirect does not forward origin credentials")
 

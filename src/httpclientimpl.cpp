@@ -10,6 +10,58 @@
 namespace pml::restgoose
 {
 
+namespace
+{
+
+bool same_origin(const std::string& first, const std::string& second)
+{
+    const auto firstSchemeEnd = first.find("://");
+    const auto secondSchemeEnd = second.find("://");
+    if(firstSchemeEnd == std::string::npos || secondSchemeEnd == std::string::npos ||
+       mg_strcasecmp(mg_str_n(first.c_str(), firstSchemeEnd),
+                     mg_str_n(second.c_str(), secondSchemeEnd)) != 0)
+    {
+        return false;
+    }
+
+    const auto firstHost = mg_url_host(first.c_str());
+    const auto secondHost = mg_url_host(second.c_str());
+    const auto firstPort = mg_url_port(first.c_str());
+    const auto secondPort = mg_url_port(second.c_str());
+    return firstHost.len > 0 && firstHost.len == secondHost.len &&
+           mg_strcasecmp(firstHost, secondHost) == 0 &&
+           firstPort > 0 && firstPort == secondPort;
+}
+
+bool valid_http_url(const std::string& url)
+{
+    const auto schemeEnd = url.find("://");
+    if(schemeEnd == std::string::npos)
+    {
+        return false;
+    }
+
+    const auto scheme = url.substr(0, schemeEnd);
+    if(mg_casecmp(scheme.c_str(), "http") != 0 &&
+       mg_casecmp(scheme.c_str(), "https") != 0)
+    {
+        return false;
+    }
+    return mg_url_host(url.c_str()).len > 0 && mg_url_port(url.c_str()) > 0;
+}
+
+bool has_request_body(const std::vector<partData>& postData)
+{
+    if(postData.size() > 1)
+    {
+        return true;
+    }
+    return !postData.empty() &&
+           (!postData.front().filepath.empty() || !postData.front().data.Get().empty());
+}
+
+}
+
 
 const std::string kBoundary = "--------44E4975E-3D60";
 const std::string kCrLf = "\r\n";
@@ -138,7 +190,7 @@ void HttpClientImpl::HandleConnectEventDirect(mg_connection* pConnection)
     }
 }
 
-void HttpClientImpl::InitTls(mg_connection* pConnection, const endpoint& target)
+void HttpClientImpl::InitTls(mg_connection* pConnection, const endpoint& target, bool bUseClientCertificate)
 {
     mg_tls_opts opts{};
     opts.skip_verification = m_bIgnoreSSLErrors;
@@ -150,7 +202,8 @@ void HttpClientImpl::InitTls(mg_connection* pConnection, const endpoint& target)
             opts.ca = mg_str(m_sCA.c_str());
         }
     }
-    if(!m_sCert.empty() && !m_sKey.empty())
+    if(bUseClientCertificate && m_bUseClientCertificate &&
+       !m_sCert.empty() && !m_sKey.empty())
     {
         opts.cert = mg_str(m_sCert.c_str());
         opts.key = mg_str(m_sKey.c_str());
@@ -176,7 +229,7 @@ void HttpClientImpl::HandleConnectEventToProxy(mg_connection* pConnection)
 
     if(mg_url_is_ssl(m_proxy.Get().c_str()))
     {
-        InitTls(pConnection, m_proxy);
+        InitTls(pConnection, m_proxy, false);
         if(pConnection->is_closing)
         {
             return;
@@ -356,66 +409,67 @@ void HttpClientImpl::HandleMessageEvent(mg_http_message* pReply)
         return;
     }
 
-    if(m_response.nHttpCode == 300 || m_response.nHttpCode == 301 || m_response.nHttpCode == 302 || m_response.nHttpCode == 303)
-    {   //redirects
-        pml::log::trace("pml::restgoose") << "HttpClient - Reply: Redirect";
-
-        if(auto var = mg_http_get_header(pReply, "Location"); var && var->len > 0)
+    if(m_response.nHttpCode == 300 || m_response.nHttpCode == 301 ||
+       m_response.nHttpCode == 302 || m_response.nHttpCode == 303)
+    {
+        if(auto location = mg_http_get_header(pReply, "Location"); location && location->len > 0)
         {
-            m_response.data.Get().assign(var->buf, var->len);
+            pml::log::trace("pml::restgoose") << "HttpClient - Reply: Redirect";
+            m_sRedirectLocation.assign(location->buf, location->len);
+            m_sRedirectBody.assign(pReply->body.buf, pReply->body.len);
+            m_bRedirectBodyBinary = m_response.bBinary;
+            m_response.nBytesReceived = static_cast<unsigned long>(pReply->body.len);
+            SetStatusUnlessCancelled(Status::kRedirecting);
+            return;
         }
-        SetStatusUnlessCancelled(Status::kRedirecting);
+    }
+
+    m_response.nBytesReceived = static_cast<unsigned long>(pReply->body.len);
+
+    if(m_response.bBinary == false)
+    {
+        m_response.data.Get().append(pReply->body.buf, pReply->body.len);
+
+        pml::log::trace("pml::restgoose") << "HttpClient - Reply: " << m_response.data;
+    }
+    else if(m_ofs.is_open())
+    {
+        m_ofs.write(pReply->body.buf, pReply->body.len);
+        m_ofs.close();
     }
     else
     {
-        m_response.nBytesReceived = static_cast<unsigned long>(pReply->body.len);
-
-        if(m_response.bBinary == false)
-        {
-            m_response.data.Get().append(pReply->body.buf, pReply->body.len);
-
-            pml::log::trace("pml::restgoose") << "HttpClient - Reply: " << m_response.data;
-        }
-        else if(m_ofs.is_open())
-        {
-            m_ofs.write(pReply->body.buf, pReply->body.len);
-            m_ofs.close();
-        }
-        else
-        {
-            pml::log::trace("pml::restgoose") << "HttpClient - Sent binary data but could not open a file to write it to";
-        }
-        SetStatusUnlessCancelled(Status::kComplete);
+        pml::log::trace("pml::restgoose") << "HttpClient - Sent binary data but could not open a file to write it to";
     }
-
+    SetStatusUnlessCancelled(Status::kComplete);
 }
 
 
 
 bool HttpClientImpl::SetupRedirect()
 {
-    auto expected = Status::kRedirecting;
-    if(!m_eStatus.compare_exchange_strong(expected, Status::kConnecting, std::memory_order_acq_rel, std::memory_order_acquire))
+    const auto current = m_point.second.Get();
+    const auto& location = m_sRedirectLocation;
+    if(location.empty())
     {
         return false;
     }
 
-    const auto current = m_point.second.Get();
-    const auto& location = m_response.data.Get();
+    std::string targetUrl;
     if(location.find("://") != std::string::npos)
     {
-        m_point.second = endpoint(location);
+        targetUrl = location;
     }
     else if(location.rfind("//", 0) == 0)
     {
         const auto schemeEnd = current.find("://");
         if(schemeEnd == std::string::npos)
         {
-            SetStatusUnlessCancelled(Status::kComplete);
             m_response.nHttpCode = clientResponse::enumError::kErrorReply;
+            SetStatusUnlessCancelled(Status::kComplete);
             return false;
         }
-        m_point.second = endpoint(current.substr(0, schemeEnd) + ":" + location);
+        targetUrl = current.substr(0, schemeEnd) + ":" + location;
     }
     else
     {
@@ -434,7 +488,7 @@ bool HttpClientImpl::SetupRedirect()
 
         if(location.empty() == false && location.front() == '/')
         {
-            m_point.second = endpoint(origin + location);
+            targetUrl = origin + location;
         }
         else
         {
@@ -449,28 +503,95 @@ bool HttpClientImpl::SetupRedirect()
                 path = path.substr(0, nPos + 1);
             }
 
-            m_point.second = endpoint(origin + path + location);
+            targetUrl = origin + path + location;
         }
     }
 
-    const auto& target = m_point.second.Get();
-    const auto currentSchemeEnd = current.find("://");
-    const auto targetSchemeEnd = target.find("://");
-    const auto currentHost = mg_url_host(current.c_str());
-    const auto targetHost = mg_url_host(target.c_str());
-    const auto currentPort = mg_url_port(current.c_str());
-    if(currentSchemeEnd == std::string::npos || targetSchemeEnd == std::string::npos ||
-       currentSchemeEnd != targetSchemeEnd ||
-    mg_strcasecmp(mg_str_n(current.c_str(), currentSchemeEnd), mg_str_n(target.c_str(), targetSchemeEnd)) != 0 ||
-       currentHost.len == 0 || currentHost.len != targetHost.len ||
-    mg_strcasecmp(currentHost, targetHost) != 0 ||
-       currentPort == 0 || currentPort != mg_url_port(target.c_str()))
+    if(!valid_http_url(targetUrl))
     {
-        m_mHeaders.erase(headerName("Authorization"));
-        m_mHeaders.erase(headerName("Cookie"));
-        m_mHeaders.erase(headerName("Cookie2"));
+        CompleteRedirectWithoutFollowing();
+        return false;
     }
+
+    const bool bSameOrigin = same_origin(current, targetUrl);
+    const bool bCrossOriginSafeRequest =
+        (m_point.first.Get() == "GET" || m_point.first.Get() == "HEAD") &&
+        !has_request_body(m_vPostData);
+    const bool bFollow = m_redirectPolicy == RedirectPolicy::kCrossOriginSafe ||
+                         (m_redirectPolicy == RedirectPolicy::kSameOrigin && bSameOrigin);
+
+    if(!bFollow || (!bSameOrigin && !bCrossOriginSafeRequest &&
+                    m_redirectPolicy == RedirectPolicy::kCrossOriginSafe))
+    {
+        CompleteRedirectWithoutFollowing();
+        return false;
+    }
+
+    auto expected = Status::kRedirecting;
+    if(!m_eStatus.compare_exchange_strong(expected, Status::kConnecting, std::memory_order_acq_rel, std::memory_order_acquire))
+    {
+        return false;
+    }
+
+    if(!bSameOrigin && m_redirectPolicy == RedirectPolicy::kCrossOriginSafe)
+    {
+        for(auto it = m_mHeaders.begin(); it != m_mHeaders.end();)
+        {
+            if(mg_casecmp(it->first.Get().c_str(), "Proxy-Authorization") == 0 ||
+               mg_casecmp(it->first.Get().c_str(), "Proxy-Connection") == 0)
+            {
+                ++it;
+            }
+            else
+            {
+                it = m_mHeaders.erase(it);
+            }
+        }
+        m_bUseClientCertificate = false;
+    }
+
+    if(m_bRedirectBodyBinary && m_ofs.is_open())
+    {
+        m_ofs.close();
+        std::error_code error;
+        std::filesystem::remove(m_response.data.Get(), error);
+        if(error)
+        {
+            pml::log::error("pml::restgoose") << "HttpClient - Could not remove temporary redirect body file: " << error.message();
+        }
+    }
+
+    m_point.second = endpoint(targetUrl);
     return true;
+}
+
+void HttpClientImpl::CompleteRedirectWithoutFollowing()
+{
+    if(!SetStatusUnlessCancelled(Status::kComplete))
+    {
+        return;
+    }
+
+    if(m_bRedirectBodyBinary)
+    {
+        if(!m_ofs.is_open())
+        {
+            m_response.nHttpCode = clientResponse::enumError::kErrorFileWrite;
+            m_response.data.Get() = "Could not open a file for the redirect response body";
+            return;
+        }
+        m_ofs.write(m_sRedirectBody.data(), static_cast<std::streamsize>(m_sRedirectBody.size()));
+        m_ofs.close();
+        if(!m_ofs)
+        {
+            m_response.nHttpCode = clientResponse::enumError::kErrorFileWrite;
+            m_response.data.Get() = "Could not write the redirect response body";
+        }
+    }
+    else
+    {
+        m_response.data.Get() = m_sRedirectBody;
+    }
 }
 
 void HttpClientImpl::HandleErrorEvent(const char* error)
@@ -643,6 +764,7 @@ void HttpClientImpl::SetDebugLogLevel(unsigned int nLevel)
 void HttpClientImpl::ResetRunState()
 {
     m_nRedirects = 0;
+    m_bUseClientCertificate = true;
     ResetConnectionState();
 }
 
@@ -654,6 +776,9 @@ void HttpClientImpl::ResetConnectionState()
     m_nPostPart = 0;
     m_proxyState = ProxyState::kNone;
     m_pHttpHandler = nullptr;
+    m_sRedirectLocation.clear();
+    m_sRedirectBody.clear();
+    m_bRedirectBodyBinary = false;
 
     if(m_ofs.is_open())
     {
@@ -760,7 +885,7 @@ const clientResponse& HttpClientImpl::Run(const std::chrono::milliseconds& conne
                 else
                 {
                     m_nRedirects++;
-                    pml::log::trace("pml::restgoose") << "HttpClient - Redirecting to " << m_response.data.Get();
+                    pml::log::trace("pml::restgoose") << "HttpClient - Redirecting to " << m_sRedirectLocation;
                     bRetry = SetupRedirect();
                     if(!bRetry && m_eStatus == Status::kCancelled)
                     {
@@ -1156,6 +1281,23 @@ bool HttpClientImpl::SetExpectedResponse(const clientResponse::enumResponse eRes
     if(m_eStatus == Status::kIdle)
     {
         m_eResponse = eResponse;
+        return true;
+    }
+    return false;
+}
+
+bool HttpClientImpl::SetRedirectPolicy(RedirectPolicy policy)
+{
+    if(policy != RedirectPolicy::kNever &&
+       policy != RedirectPolicy::kSameOrigin &&
+       policy != RedirectPolicy::kCrossOriginSafe)
+    {
+        return false;
+    }
+
+    if(m_eStatus == Status::kIdle)
+    {
+        m_redirectPolicy = policy;
         return true;
     }
     return false;

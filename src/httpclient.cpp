@@ -178,6 +178,11 @@ bool HttpClient::SetExpectedResponse(const clientResponse::enumResponse eRespons
     return m_pImpl->SetExpectedResponse(eResponse);
 }
 
+bool HttpClient::SetRedirectPolicy(RedirectPolicy policy) const
+{
+    return m_pImpl->SetRedirectPolicy(policy);
+}
+
 
 void HttpClient::UseProxy(const endpoint& proxy, const std::set<endpoint>& setExcludedEndpoints) const
 {

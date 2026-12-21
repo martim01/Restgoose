@@ -45,6 +45,13 @@ using headers = std::map<headerName, headerValue, ci_comp>;
 
 namespace pml::restgoose
 {
+    enum class RedirectPolicy
+    {
+        kNever,
+        kSameOrigin,
+        kCrossOriginSafe
+    };
+
     extern RG_EXPORT const httpMethod kGet;
     extern RG_EXPORT const httpMethod kPost;
     extern RG_EXPORT const httpMethod kPut;

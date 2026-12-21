@@ -214,6 +214,15 @@ namespace pml::restgoose
             bool SetExpectedResponse(const clientResponse::enumResponse eResponse) const;
 
             /**
+             * @brief Set which HTTP redirects the client follows automatically
+             * @param policy kNever disables redirects; kSameOrigin follows same-origin redirects (the default);
+             *        kCrossOriginSafe also allows cross-origin redirects for bodyless GET/HEAD requests,
+             *        without forwarding custom headers or client certificates
+             * @return false if the client is queued or running
+             */
+            bool SetRedirectPolicy(RedirectPolicy policy) const;
+
+            /**
              * @brief Set whether to ignore SSL errors (e.g. self signed certificate). This is not recommended for production use but can be useful for testing against development servers
              * @param bIgnore true to ignore SSL errors, false to not ignore
              */
