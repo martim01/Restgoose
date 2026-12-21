@@ -216,7 +216,10 @@ std::string decode_query_string(mg_http_message const* pMessage)
     if(pMessage->query.len > 0)
     {
         char decode[6000];
-        mg_url_decode(pMessage->query.buf, pMessage->query.len, decode, 6000, 0);
+        if(mg_url_decode(pMessage->query.buf, pMessage->query.len, decode, 6000, 0) < 0)
+        {
+            return std::string("");
+        }
         return std::string(decode);
     }
     return std::string("");
@@ -301,13 +304,11 @@ bool MongooseServer::AuthenticateWebsocketBasic(const subscriber& sub, const Jso
     if(jsData.isMember("user") && jsData["user"].isString() && jsData.isMember("password") && jsData["password"].isString())
     {
         userName authenticatedUser("");
+        if(auto itUser = m_mUsers.find(userName(jsData["user"].asString()));itUser != m_mUsers.end() && itUser->second.Get() == jsData["password"].asString())
         {
-            std::scoped_lock lg(m_mutex);
-            if(auto itUser = m_mUsers.find(userName(jsData["user"].asString()));itUser != m_mUsers.end() && itUser->second.Get() == jsData["password"].asString())
-            {
-                authenticatedUser = itUser->first;
-            }
+            authenticatedUser = itUser->first;
         }
+    
 
         if(authenticatedUser.Get().empty() == false)
         {
@@ -691,7 +692,10 @@ authorised MongooseServer::CheckAuthorizationBearer(const methodpoint& thePoint,
 methodpoint MongooseServer::GetMethodPoint(mg_http_message* pMessage) const
 {
     char decode[6000];
-    mg_url_decode(pMessage->uri.buf, pMessage->uri.len, decode, 6000, 0);
+    if(mg_url_decode(pMessage->uri.buf, pMessage->uri.len, decode, 6000, 0) < 0)
+    {
+        return methodpoint(httpMethod(""), endpoint(""));
+    }
 
     std::string sUri(decode);
     pml::log::trace("pml::restgoose") << "GetMethodPoint: '" << sUri    << "'";
@@ -1457,6 +1461,8 @@ bool MongooseServer::Init(const std::filesystem::path& ca, const std::filesystem
 
 void MongooseServer::SetInterface(const ipAddress& addr, unsigned short nPort)
 {
+    m_nPort = nPort;
+
     m_sServerName = (m_sCert.empty() ? "http://" : "https://");
     
     m_sProtocol = m_sServerName;
@@ -2015,10 +2021,10 @@ bool MongooseServer::AddBAUser(const userName& aUser, const password& aPassword)
 
     if(auto [it, bIns] = m_mUsers.try_emplace(aUser, aPassword); bIns == false)
     {
+        pml::log::trace("pml::restgoose") << "Updating password for user: " << aUser.Get();
         it->second = aPassword;
-        return true;
     }
-    return false;
+    return true;
 }
 
 bool MongooseServer::DeleteBAUser(const userName& aUser)
@@ -2352,7 +2358,8 @@ std::optional<MongooseServer::EndpointEx> MongooseServer::FindEndpointEx(const e
                     bMatch = true;
                     while(i < vPathSegments.size()) 
                     {
-                        vMatchedWildSegments.push_back(vPathSegments[++i]);
+                        vMatchedWildSegments.push_back(vPathSegments[i]);
+                        ++i;
                     }
                     break;
                 }

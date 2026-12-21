@@ -40,6 +40,7 @@ bool WebSocketClientImpl::Run()
 {
     if(m_pThread == nullptr)
     {
+        m_bRun = true;
         m_pThread = std::make_unique<std::thread>(&WebSocketClientImpl::Loop, this);
         return true;
     }
@@ -485,6 +486,7 @@ bool WebSocketClientImpl::DoConnect()
             
             m_qConnection.pop();
             --m_nQueued;
+            m_setQueued.erase(theEndpoint);
         }
         if(is_proxy_needed(theEndpoint, m_proxy, m_setExcludedEndpoints))
         {
@@ -538,7 +540,7 @@ bool WebSocketClientImpl::DoConnect()
 bool WebSocketClientImpl::Connect(const endpoint& theEndpoint)
 {
     std::scoped_lock lg(m_mutex);
-    if(m_mConnection.find(theEndpoint) == m_mConnection.end())
+    if(m_mConnection.find(theEndpoint) == m_mConnection.end() && m_setQueued.insert(theEndpoint).second)
     {
         m_qConnection.push(theEndpoint);
         ++m_nQueued;

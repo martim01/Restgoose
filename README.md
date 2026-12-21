@@ -170,9 +170,9 @@ an empty path, a duplicate method and pattern, or `**` outside the end of
 the pattern. Remove a registration with `DeleteEndpointEx(methodpoint)`.
 Exact `AddEndpoint` registrations are checked before wildcard registrations.
 
-The current matcher treats `?` and partial-segment wildcards as literals.
-Although the API accepts a trailing `**`, its matching implementation can
-access beyond the path segment vector; do not use `**` until that is fixed.
+The current matcher treats `?` and partial-segment wildcards as literals. A
+trailing `**` matches one or more complete path segments, each of which is
+included in the callback's matched segments in path order.
 
 #### NotFound Callback
 This callback function will be called whenever a client attempts to connect to an endpoint within the "api tree" that has no EndpointCallback assigned.

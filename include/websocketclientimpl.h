@@ -120,6 +120,7 @@ namespace pml::restgoose
             std::map<unsigned long, int> m_mConnectionError;
 
             std::queue<endpoint> m_qConnection;
+            std::set<endpoint> m_setQueued;
             std::atomic_uint64_t m_nQueued{0};
 
             int m_nPipe{1};

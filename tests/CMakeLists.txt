@@ -30,3 +30,11 @@ add_test(NAME restgoose_websocket_proxy_regression
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/websocket_proxy_regression.py"
             "$<TARGET_FILE:restgoose_websocket_proxy_client>")
 set_tests_properties(restgoose_websocket_proxy_regression PROPERTIES TIMEOUT 120)
+
+if(UNIX)
+    add_executable(restgoose_wildcard_regression wildcard_regression.cpp ${DIR_JSON}/dist/jsoncpp.cpp)
+    target_link_libraries(restgoose_wildcard_regression PRIVATE restgoose pml_log)
+    target_compile_features(restgoose_wildcard_regression PRIVATE cxx_std_17)
+    add_test(NAME restgoose_wildcard_regression COMMAND restgoose_wildcard_regression)
+    set_tests_properties(restgoose_wildcard_regression PROPERTIES TIMEOUT 20)
+endif()

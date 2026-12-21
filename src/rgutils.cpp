@@ -179,9 +179,11 @@ std::optional<Json::Value> convert_to_json(const std::string& str)
     if (!pReader->parse(str.c_str(), str.c_str() + str.size(), &root, &err)) 
     {
         pml::log::error("pml::routemasterengine") << "Could not convert '" << str << "' to JSON: " << err;
+        delete pReader;
         return {};
     }
 
+    delete pReader;
     return root;
 }
 
