@@ -401,14 +401,25 @@ bool HttpClientImpl::SetupRedirect()
         return false;
     }
 
+    const auto current = m_point.second.Get();
     const auto& location = m_response.data.Get();
     if(location.find("://") != std::string::npos)
     {
         m_point.second = endpoint(location);
     }
+    else if(location.rfind("//", 0) == 0)
+    {
+        const auto schemeEnd = current.find("://");
+        if(schemeEnd == std::string::npos)
+        {
+            SetStatusUnlessCancelled(Status::kComplete);
+            m_response.nHttpCode = clientResponse::enumError::kErrorReply;
+            return false;
+        }
+        m_point.second = endpoint(current.substr(0, schemeEnd) + ":" + location);
+    }
     else
     {
-        const auto current = m_point.second.Get();
         const bool bSsl = mg_url_is_ssl(current.c_str());
         const auto host = mg_url_host(current.c_str());
         const int nPort = mg_url_port(current.c_str());
@@ -441,6 +452,24 @@ bool HttpClientImpl::SetupRedirect()
 
             m_point.second = endpoint(origin + path + location);
         }
+    }
+
+    const auto& target = m_point.second.Get();
+    const auto currentSchemeEnd = current.find("://");
+    const auto targetSchemeEnd = target.find("://");
+    const auto currentHost = mg_url_host(current.c_str());
+    const auto targetHost = mg_url_host(target.c_str());
+    const auto currentPort = mg_url_port(current.c_str());
+    if(currentSchemeEnd == std::string::npos || targetSchemeEnd == std::string::npos ||
+       currentSchemeEnd != targetSchemeEnd ||
+    mg_strcasecmp(mg_str_n(current.c_str(), currentSchemeEnd), mg_str_n(target.c_str(), targetSchemeEnd)) != 0 ||
+       currentHost.len == 0 || currentHost.len != targetHost.len ||
+    mg_strcasecmp(currentHost, targetHost) != 0 ||
+       currentPort == 0 || currentPort != mg_url_port(target.c_str()))
+    {
+        m_mHeaders.erase(headerName("Authorization"));
+        m_mHeaders.erase(headerName("Cookie"));
+        m_mHeaders.erase(headerName("Cookie2"));
     }
     return true;
 }

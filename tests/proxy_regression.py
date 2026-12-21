@@ -128,6 +128,107 @@ def main():
             run("http://origin.invalid:8080/api", f"http://127.0.0.1:{port}", body="payload")
         print("PASS: HTTP forward proxy, nondefault Host port and POST")
 
+        redirect_hops = 0
+
+        def redirect_credentials(connection):
+            nonlocal redirect_hops
+            redirect_hops += 1
+            _, headers, _ = request(connection)
+            assert headers["proxy-authorization"] == "Basic proxy-only"
+            if redirect_hops <= 2:
+                assert headers["authorization"] == "Bearer origin-only"
+                assert headers["cookie"] == "session=origin-only"
+                assert headers["cookie2"] == "legacy=origin-only"
+            else:
+                assert "authorization" not in headers
+                assert "cookie" not in headers
+                assert "cookie2" not in headers
+
+            locations = {
+                1: "http://ORIGIN.invalid/same",
+                2: "http://other.invalid/cross",
+                3: "http://origin.invalid/back",
+            }
+            if redirect_hops in locations:
+                reply(connection, "302 Found", b"", f"Location: {locations[redirect_hops]}\r\n")
+            else:
+                reply(connection)
+
+        with server(redirect_credentials, connections=5) as port:
+            result = subprocess.run(
+                [sys.argv[1], "http://origin.invalid:80/start", f"http://127.0.0.1:{port}",
+                 "", "", "", "repeat"],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            assert result.stdout.strip() == "200\nok", (result.stdout, result.stderr)
+        assert redirect_hops == 5
+        print("PASS: redirects strip cross-origin credentials across hops and client reuse")
+
+        def network_destination(connection):
+            line, headers, _ = request(connection)
+            assert line == "GET /destination HTTP/1.1"
+            assert not {"authorization", "cookie", "cookie2"} & headers.keys()
+            reply(connection)
+
+        with server(network_destination) as destination_port:
+            def network_redirect(connection):
+                origin_request(connection, "/start")
+                reply(connection, "302 Found", b"",
+                      f"Location: //127.0.0.1:{destination_port}/destination\r\n")
+
+            with server(network_redirect) as port:
+                run(f"http://127.0.0.1:{port}/start")
+        print("PASS: network-path redirect to a different port strips credentials")
+
+        scheme_hops = 0
+
+        def scheme_redirect(connection):
+            nonlocal scheme_hops
+            scheme_hops += 1
+            if scheme_hops == 1:
+                line, headers, _ = request(connection)
+                assert line == "GET http://localhost:8443/start HTTP/1.1"
+                assert headers["authorization"] == "Bearer origin-only"
+                reply(connection, "302 Found", b"", "Location: https://localhost:8443/next\r\n")
+            else:
+                line, headers, _ = request(connection)
+                assert line == "CONNECT localhost:8443 HTTP/1.1"
+                assert headers["proxy-authorization"] == "Basic proxy-only"
+                connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                with tls.wrap_socket(connection, server_side=True) as secure:
+                    line, headers, _ = request(secure)
+                    assert line == "GET /next HTTP/1.1"
+                    assert not {"authorization", "cookie", "cookie2"} & headers.keys()
+                    reply(secure)
+
+        with server(scheme_redirect, connections=2) as port:
+            run("http://localhost:8443/start", f"http://127.0.0.1:{port}", ca=str(certificate))
+        assert scheme_hops == 2
+        print("PASS: scheme change strips credentials while preserving proxy authentication")
+
+        downgrade_hops = 0
+
+        def downgrade_redirect(connection):
+            nonlocal downgrade_hops
+            downgrade_hops += 1
+            line, headers, _ = request(connection)
+            assert headers["proxy-authorization"] == "Basic proxy-only"
+            if downgrade_hops == 1:
+                assert line == "CONNECT localhost:8443 HTTP/1.1"
+                connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                with tls.wrap_socket(connection, server_side=True) as secure:
+                    origin_request(secure, "/start")
+                    reply(secure, "302 Found", b"", "Location: http://localhost:8443/next\r\n")
+            else:
+                assert line == "GET http://localhost:8443/next HTTP/1.1"
+                assert not {"authorization", "cookie", "cookie2"} & headers.keys()
+                reply(connection)
+
+        with server(downgrade_redirect, connections=2) as port:
+            run("https://localhost:8443/start", f"http://127.0.0.1:{port}", ca=str(certificate))
+        assert downgrade_hops == 2
+        print("PASS: HTTPS-to-HTTP redirect does not forward origin credentials")
+
         def secure_forward(connection):
             with tls.wrap_socket(connection, server_side=True) as secure:
                 forward(secure)

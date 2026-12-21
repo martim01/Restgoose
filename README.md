@@ -353,6 +353,13 @@ that callback; copy it to retain it. `Cancel()` requests cancellation of a
 queued or active request, which reports `clientResponse::kUserCancelled` when
 cancellation takes effect.
 
+Redirects preserve `Authorization`, `Cookie`, and `Cookie2` only while the
+scheme, host, and effective port remain unchanged. An origin change removes
+these headers from the client, including for later redirects and runs. Proxy
+authentication is unaffected. Other custom headers, request bodies, and client
+TLS certificates are not automatically removed; avoid placing sensitive data
+in them when following redirects to untrusted origins.
+
 #### clientResponse
 A struct containing the data retrieved from an HTTP request. It has the following data members
 ```c++

@@ -29,7 +29,9 @@ int main(int argc, char** argv)
     const std::string body(argv[5]);
     HttpClient client(body.empty() ? kGet : kPost, endpoint(argv[1]), textData(body),
                       headerValue("text/plain"),
-                      {{headerName("Authorization"), headerValue("Bearer origin-only")},
+                      {{headerName("aUtHoRiZaTiOn"), headerValue("Bearer origin-only")},
+                       {headerName("cOoKiE"), headerValue("session=origin-only")},
+                       {headerName("Cookie2"), headerValue("legacy=origin-only")},
                        {headerName("pRoXy-AuThOrIzAtIoN"), headerValue("Basic proxy-only")}});
     client.UseProxy(proxy, std::string(argv[3]).empty() ? std::set<endpoint>{} :
                     std::set<endpoint>{endpoint(argv[3])});
@@ -119,6 +121,10 @@ int main(int argc, char** argv)
         return 0;
     }
     const auto& response = client.Run(std::chrono::milliseconds(2000), std::chrono::milliseconds(4000));
+    if(argc == 7 && std::string(argv[6]) == "repeat" && response.nHttpCode == 200)
+    {
+        client.Run(std::chrono::milliseconds(2000), std::chrono::milliseconds(4000));
+    }
     if(response.mHeaders.count(headerName("X-Old")) != 0)
     {
         std::cerr << "Response headers leaked across redirects\n";
