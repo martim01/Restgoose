@@ -152,7 +152,7 @@ std::string convert_from_json(const Json::Value& jsValue)
     return Json::writeString(builder, jsValue);
 }
 
-std::string load_tls(const std::filesystem::path& path)
+std::optional<std::string> load_tls(const std::filesystem::path& path)
 {
     std::ifstream ifFile;
 
@@ -161,13 +161,18 @@ std::string load_tls(const std::filesystem::path& path)
     if(!ifFile.is_open())
     {
         pml::log::warning("TLS") << "Could not open " << path;
-        return std::string();
+        return {};
     }
 
     std::stringstream isstr;
     isstr << ifFile.rdbuf();
     ifFile.close();
-    return isstr.str();
+    if(isstr.str().empty())
+    {
+        pml::log::warning("TLS") << "File " << path << " is empty";
+        return {};
+    }
+    return {isstr.str()};
 }
 
 std::optional<Json::Value> convert_to_json(const std::string& str)

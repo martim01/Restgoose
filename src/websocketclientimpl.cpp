@@ -705,13 +705,13 @@ void WebSocketClientImpl::IgnoreSSLErrors(bool bIgnore)
 bool WebSocketClientImpl::SetCertificateAuthority(const std::filesystem::path& ca)
 {
     auto data = load_tls(ca);
-    if(data.empty())
+    if(!data.has_value())
     {
         pml::log::error("pml::restgoose") << "Could not load WebSocket CA: " << ca;
         return false;
     }
     std::scoped_lock lg(m_mutex);
-    m_sCA = std::move(data);
+    m_sCA = data.value();
     return true;
 }
 
@@ -719,14 +719,14 @@ bool WebSocketClientImpl::SetClientCertificate(const std::filesystem::path& cert
 {
     auto certData = load_tls(cert);
     auto keyData = load_tls(key);
-    if(certData.empty() || keyData.empty())
+    if(!certData.has_value() || !keyData.has_value())
     {
         pml::log::error("pml::restgoose") << "Could not load WebSocket client certificate/key";
         return false;
     }
     std::scoped_lock lg(m_mutex);
-    m_sCert = std::move(certData);
-    m_sKey = std::move(keyData);
+    m_sCert = certData.value();
+    m_sKey = keyData.value();
     return true;
 }
 

@@ -1308,11 +1308,12 @@ bool HttpClientImpl::SetCertificateAuthority(const std::filesystem::path& ca)
     if(m_eStatus == Status::kIdle)
     {
         m_ca = ca;
-        m_sCA = load_tls(m_ca);
-        if(m_sCA.empty())
+        auto data = load_tls(m_ca);
+        if(!data.has_value())
         {
             return false;   
         }
+        m_sCA = data.value();
         return true;
     }
     return false;
@@ -1325,12 +1326,14 @@ bool HttpClientImpl::SetClientCertificate(const std::filesystem::path& cert, con
         m_cert = cert;
         m_key = key;
 
-        m_sCert = load_tls(m_cert);
-        m_sKey = load_tls(m_key);
-        if(m_sCert.empty() || m_sKey.empty())
+        auto certData = load_tls(m_cert);
+        auto keyData = load_tls(m_key);
+        if(!certData.has_value() || !keyData.has_value())
         {
             return false;   
         }
+        m_sCert = certData.value();
+        m_sKey = keyData.value();
         return true;
     }
     return false;

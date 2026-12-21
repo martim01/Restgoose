@@ -1438,13 +1438,59 @@ MongooseServer::~MongooseServer()
     }
 }
 
-bool MongooseServer::Init(const std::filesystem::path& ca, const std::filesystem::path& cert, const std::filesystem::path& key, const ipAddress& addr, unsigned short nPort, const endpoint& apiRoot, bool bEnableWebsocket, bool bSendPings)
+bool MongooseServer::LoadTls(const std::optional<std::filesystem::path>& ca, const std::optional<std::filesystem::path>& cert, const std::optional<std::filesystem::path>& key)
 {
-    m_sKey = load_tls(key);
-    m_sCert = load_tls(cert);
-    m_sCa = load_tls(ca);
-    
+    if(cert.has_value() || key.has_value())
+    {
+        if(cert.has_value() == false)
+        {
+            pml::log::critical("pml::restgoose") << "Certificate is required when key is provided";
+            return false;
+        }
+        if(key.has_value() == false)
+        {
+            pml::log::critical("pml::restgoose") << "Key is required when certificate is provided";
+            return false;
+        }
 
+        auto contents = load_tls(cert.value());
+        if(!contents.has_value())
+        {
+            pml::log::critical("pml::restgoose") << "Could not load certificate";
+            return false;
+        }
+        m_sCert = contents.value();
+        
+
+        contents = load_tls(key.value());
+        if(!contents.has_value())
+        {
+            pml::log::critical("pml::restgoose") << "Could not load key";
+            return false;
+        }
+        m_sKey = contents.value();
+    }
+
+    if(ca.has_value())
+    {
+        auto contents = load_tls(ca.value());
+        if(!contents.has_value())
+        {
+            pml::log::critical("pml::restgoose") << "Could not load CA";
+            return false;
+        }
+        m_sCa = contents.value();
+    }
+    return true;
+}
+
+bool MongooseServer::Init(const std::optional<std::filesystem::path>& ca, const std::optional<std::filesystem::path>& cert, const std::optional<std::filesystem::path>& key, const ipAddress& addr, unsigned short nPort, const endpoint& apiRoot, bool bEnableWebsocket, bool bSendPings)
+{
+    if(!LoadTls(ca, cert, key))
+    {
+        return false;
+    }
+    
     if(m_sCert.empty() == false)
     {
        m_mHeaders.try_emplace(headerName("Strict-Transport-Security"), headerValue("max-age=31536010; includeSubDomains"));

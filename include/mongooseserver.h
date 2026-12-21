@@ -56,7 +56,7 @@ namespace pml::restgoose
         public:
             friend class Server;
 
-            bool Init(const std::filesystem::path& ca, const std::filesystem::path& cert, const std::filesystem::path& key, const ipAddress& addr,  unsigned short nPort, const endpoint& apiRoot, bool bEnableWebsocket, bool bSendPings);
+            bool Init(const std::optional<std::filesystem::path>& ca, const std::optional<std::filesystem::path>& cert, const std::optional<std::filesystem::path>& key, const ipAddress& addr,  unsigned short nPort, const endpoint& apiRoot, bool bEnableWebsocket, bool bSendPings);
 
             void SetInterface(const ipAddress& addr, unsigned short nPort);
 
@@ -193,6 +193,8 @@ namespace pml::restgoose
                 std::vector<std::string> vMatchedWildSegments;
             };
             
+            bool LoadTls(const std::optional<std::filesystem::path>& ca, const std::optional<std::filesystem::path>& cert, const std::optional<std::filesystem::path>& key);
+
             void CloseWebsocket(mg_connection* pConnection);
 
             ///< @brief the main mongoose loop. Called in a separate thread by Run()

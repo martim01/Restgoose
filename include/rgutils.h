@@ -26,7 +26,7 @@ namespace pml::restgoose
 
     RG_EXPORT extern std::filesystem::path create_tmp_file_name(const std::filesystem::path& path);
 
-    extern std::string load_tls(const std::filesystem::path& path);
+    RG_EXPORT extern std::optional<std::string> load_tls(const std::filesystem::path& path);
 
     RG_EXPORT extern std::optional<Json::Value> convert_to_json(const std::string& str);
 

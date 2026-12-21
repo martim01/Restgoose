@@ -31,6 +31,12 @@ add_test(NAME restgoose_websocket_proxy_regression
             "$<TARGET_FILE:restgoose_websocket_proxy_client>")
 set_tests_properties(restgoose_websocket_proxy_regression PROPERTIES TIMEOUT 120)
 
+add_executable(restgoose_tls_config_regression tls_config_regression.cpp ${DIR_JSON}/dist/jsoncpp.cpp)
+target_link_libraries(restgoose_tls_config_regression PRIVATE restgoose pml_log)
+target_compile_features(restgoose_tls_config_regression PRIVATE cxx_std_17)
+add_test(NAME restgoose_tls_config_regression COMMAND restgoose_tls_config_regression)
+set_tests_properties(restgoose_tls_config_regression PROPERTIES TIMEOUT 20)
+
 if(UNIX)
     add_executable(restgoose_wildcard_regression wildcard_regression.cpp ${DIR_JSON}/dist/jsoncpp.cpp)
     target_link_libraries(restgoose_wildcard_regression PRIVATE restgoose pml_log)
