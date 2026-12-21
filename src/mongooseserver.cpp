@@ -942,8 +942,6 @@ void MongooseServer::EventHttpWebsocket(mg_connection *pConnection, mg_http_mess
 {
     pml::log::trace("pml::restgoose") << "RestGoose::Server\tEventHttpWebsocket";
 
-    mg_ws_upgrade(pConnection, pMessage, nullptr);
-
     //create the peer address
     char buffer[256];
     mg_snprintf(buffer, sizeof(buffer), "%M", mg_print_ip, &pConnection->rem);
@@ -957,7 +955,23 @@ void MongooseServer::EventHttpWebsocket(mg_connection *pConnection, mg_http_mess
         std::scoped_lock lgSubscribers(m_mutexSubscribers);
         auto itSub = m_mSubscribers.try_emplace(pConnection, uri, ipAddress(ssPeer.str()), extract_query(pMessage)).first;
         itSub->second.setEndpoints.insert(uri);
+    }
 
+    mg_ws_upgrade(pConnection, pMessage, nullptr);
+    if(!pConnection->is_websocket)
+    {
+        std::scoped_lock lgSubscribers(m_mutexSubscribers);
+        m_mSubscribers.erase(pConnection);
+        return;
+    }
+
+    {
+        std::scoped_lock lgSubscribers(m_mutexSubscribers);
+        auto itSub = m_mSubscribers.find(pConnection);
+        if(itSub == m_mSubscribers.end())
+        {
+            return;
+        }
         if(m_mUsers.empty() && m_tokenCallback == nullptr)
         {   //if we have not set up any users then we are not using authentication so we don't need to authenticate the websocket
             itSub->second.bAuthenticated = true;
@@ -2123,7 +2137,7 @@ void MongooseServer::SendAndCheckPings(const std::chrono::milliseconds& elapsed)
         if(m_pConnection)
         {
             std::vector<mg_connection*> vPing;
-            std::vector<std::pair<endpoint, ipAddress>> vCloseCallbacks;
+            std::vector<mg_connection*> vCloseConnections;
 
             {
                 std::scoped_lock lgSubscribers(m_mutexSubscribers);
@@ -2139,7 +2153,7 @@ void MongooseServer::SendAndCheckPings(const std::chrono::milliseconds& elapsed)
                             {
                                 pml::log::warning("pml::restgoose") << "Websocket subscriber: " << itSub->second.peer << " has not responded to PING. Close";
                                 pConnection->is_closing = true;
-                                vCloseCallbacks.emplace_back(itSub->second.theEndpoint, itSub->second.peer);
+                                vCloseConnections.push_back(pConnection);
                             }
                             else
                             {
@@ -2156,21 +2170,9 @@ void MongooseServer::SendAndCheckPings(const std::chrono::milliseconds& elapsed)
                 mg_ws_send(pConnection, "hi", 2, WEBSOCKET_OP_PING);
             }
 
-            for(const auto& [theEndpoint, peer] : vCloseCallbacks)
+            for(auto* pConnection : vCloseConnections)
             {
-                std::function<void(const endpoint&, const ipAddress&)> fnClose;
-                {
-                    std::scoped_lock lgWs(m_mutexWebsocketEndpoints);
-                    if(auto itCallback = m_mWebsocketCloseEndpoints.find(theEndpoint); itCallback != m_mWebsocketCloseEndpoints.end())
-                    {
-                        fnClose = itCallback->second;
-                    }
-                }
-
-                if(fnClose)
-                {
-                    fnClose(theEndpoint, peer);
-                }
+                CloseWebsocket(pConnection);
             }
         }
     }
@@ -2289,10 +2291,8 @@ void MongooseServer::DoCloseWebsockets()
 {
     pml::log::info("pml::restgoose") << "Closing all websockets...";
 
-    wsMessage message;
-    
     m_bCloseWebsockets = false;
-    std::vector<std::pair<endpoint, ipAddress>> vCloseCallbacks;
+    std::vector<mg_connection*> vConnections;
     {
         std::scoped_lock lgSubscribers(m_mutexSubscribers);
         for(auto& [pConnection, subscriber] : m_mSubscribers)
@@ -2302,26 +2302,13 @@ void MongooseServer::DoCloseWebsockets()
             mg_ws_send(pConnection, nullptr, 0, WEBSOCKET_OP_CLOSE);
             pConnection->is_draining = 1;
             pConnection->is_closing = 1;
-            vCloseCallbacks.emplace_back(subscriber.theEndpoint, subscriber.peer);
+            vConnections.push_back(pConnection);
         }
-        m_mSubscribers.clear();
     }
 
-    for(const auto& [theEndpoint, peer] : vCloseCallbacks)
+    for(auto* pConnection : vConnections)
     {
-        std::function<void(const endpoint&, const ipAddress&)> fnClose;
-        {
-            std::scoped_lock lgWs(m_mutexWebsocketEndpoints);
-            if(auto itCallback = m_mWebsocketCloseEndpoints.find(theEndpoint); itCallback != m_mWebsocketCloseEndpoints.end())
-            {
-                fnClose = itCallback->second;
-            }
-        }
-
-        if(fnClose)
-        {
-            fnClose(theEndpoint, peer);
-        }
+        CloseWebsocket(pConnection);
     }
 }
 
