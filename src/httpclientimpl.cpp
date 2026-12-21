@@ -103,7 +103,6 @@ void HttpClientImpl::SendRequestHeaders(mg_connection* pConnection, bool bAbsolu
     ss << kCrLf;
 
     auto str = ss.str();
-    pml::log::trace("pml::restgoose") << "HttpClient:SendHeader: " << str;
     mg_send(pConnection, str.c_str(), str.length());
 }
 
