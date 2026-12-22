@@ -373,12 +373,6 @@ bool MongooseServer::AuthenticateWebsocketBearer(const subscriber& sub, const Js
         sToken = jsData["bearer"].asString();
     }
 
-    if(sToken.empty())
-    {
-        pml::log::warning("pml::restgoose") << "Websocket subscriber: " << sub.peer << " Missing or empty bearer token";
-        return false;
-    }
-
     std::function<bool(const endpoint&, const query&, const userName&, const ipAddress&)> fnAuth;
     {
         std::scoped_lock lgWs(m_mutexWebsocketEndpoints);
