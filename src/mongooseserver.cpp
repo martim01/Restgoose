@@ -1091,7 +1091,7 @@ bool MongooseServer::FindAndTriggerEndpointExCallback(mg_connection* pConnection
     {
         std::scoped_lock lgEndpoints(m_mutexEndpoints);
 
-        if(auto endpointEx = FindEndpointEx(thePoint); endpointEx.has_value())
+        if(auto endpointEx = FindEndpointEx(thePoint.second); endpointEx.has_value())
         {
             if(auto itCallback = endpointEx->mCallbacks.find(thePoint.first); itCallback != endpointEx->mCallbacks.end())
             {
@@ -2392,63 +2392,67 @@ void MongooseServer::DoCloseWebsockets()
     }
 }
 
-std::optional<MongooseServer::EndpointEx> MongooseServer::FindEndpointEx(const endpoint& thePoint) const
+std::optional<MongooseServer::EndpointEx> MongooseServer::FindEndpointEx(const endpoint& thePoint, std::optional<httpMethod> theMethod = std::nullopt) const
 {
     auto vPathSegments = split_string(thePoint.Get(), '/');
     
 
     for(const auto& [endpoint, endpointEx] : m_mEndpointExs)
     {
-        //start by checking the length. Unless we have a ** the paths must be the same length
-        bool bNoMatch = false;
-        if(endpointEx.vPathSegments.back() != "**")
+        //start by checking if the endpointEx matches the requested HTTP method
+        if(!theMethod.has_value() && endpointEx.mCallbacks.find(theMethod.value()) != endpointEx.mCallbacks.end())
         {
-            if(vPathSegments.size() != endpointEx.vPathSegments.size())
+            //start by checking the length. Unless we have a ** the paths must be the same length
+            bool bNoMatch = false;
+            if(endpointEx.vPathSegments.back() != "**")
+            {
+                if(vPathSegments.size() != endpointEx.vPathSegments.size())
+                {
+                    bNoMatch = true;
+                }
+            }
+            else if(vPathSegments.size() < endpointEx.vPathSegments.size())
             {
                 bNoMatch = true;
             }
-        }
-        else if(vPathSegments.size() < endpointEx.vPathSegments.size())
-        {
-            bNoMatch = true;
-        }
 
 
-        if(!bNoMatch)
-        {
-            std::vector<std::string> vMatchedWildSegments;
-            bool bMatch = true;
-            for(size_t i = 0; i < endpointEx.vPathSegments.size(); ++i)
+            if(!bNoMatch)
             {
-                if(endpointEx.vPathSegments[i] == "**")
+                std::vector<std::string> vMatchedWildSegments;
+                bool bMatch = true;
+                for(size_t i = 0; i < endpointEx.vPathSegments.size(); ++i)
                 {
-                    bMatch = true;
-                    while(i < vPathSegments.size()) 
+                    if(endpointEx.vPathSegments[i] == "**")
                     {
-                        vMatchedWildSegments.push_back(vPathSegments[i]);
-                        ++i;
-                    }
-                    break;
-                }
-                else if(endpointEx.vPathSegments[i] == "*")
-                {
-                    bMatch = true;
-                    vMatchedWildSegments.push_back(vPathSegments[i]);
-                }
-                else
-                {
-                    if(vPathSegments[i] != endpointEx.vPathSegments[i])
-                    {
-                        bMatch = false;
+                        bMatch = true;
+                        while(i < vPathSegments.size()) 
+                        {
+                            vMatchedWildSegments.push_back(vPathSegments[i]);
+                            ++i;
+                        }
                         break;
                     }
+                    else if(endpointEx.vPathSegments[i] == "*")
+                    {
+                        bMatch = true;
+                        vMatchedWildSegments.push_back(vPathSegments[i]);
+                    }
+                    else
+                    {
+                        if(vPathSegments[i] != endpointEx.vPathSegments[i])
+                        {
+                            bMatch = false;
+                            break;
+                        }
+                    }
                 }
-            }
-            if(bMatch)
-            {
-                auto matchedEndpointEx = endpointEx;
-                matchedEndpointEx.vMatchedWildSegments = vMatchedWildSegments;
-                return matchedEndpointEx;
+                if(bMatch)
+                {
+                    auto matchedEndpointEx = endpointEx;
+                    matchedEndpointEx.vMatchedWildSegments = vMatchedWildSegments;
+                    return matchedEndpointEx;
+                }
             }
         }
     }

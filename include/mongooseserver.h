@@ -247,7 +247,7 @@ namespace pml::restgoose
             void SendOptions(mg_connection* pConnection, const EndpointEx& ex);
             void SendOptions(mg_connection* pConnection);
 
-            std::optional<EndpointEx> FindEndpointEx(const endpoint& thePoint) const;
+            std::optional<EndpointEx> FindEndpointEx(const endpoint& thePoint, std::optional<httpMethod> theMethod = std::nullopt) const;
 
             //void ClearMultipartData();
 
