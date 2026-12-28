@@ -1877,6 +1877,7 @@ void MongooseServer::DoReplyFile(mg_connection* pConnection, const response& the
     else
     {
         //send a 404 response
+        mg_send(pConnection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 39);
         m_mFileDownloads.erase(pConnection);
     }
 }
