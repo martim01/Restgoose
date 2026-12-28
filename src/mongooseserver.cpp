@@ -1091,7 +1091,7 @@ bool MongooseServer::FindAndTriggerEndpointExCallback(mg_connection* pConnection
     {
         std::scoped_lock lgEndpoints(m_mutexEndpoints);
 
-        if(auto endpointEx = FindEndpointEx(thePoint.second); endpointEx.has_value())
+        if(auto endpointEx = FindEndpointEx(thePoint); endpointEx.has_value())
         {
             if(auto itCallback = endpointEx->mCallbacks.find(thePoint.first); itCallback != endpointEx->mCallbacks.end())
             {
