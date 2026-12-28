@@ -146,7 +146,7 @@ namespace pml::restgoose
             void SetStaticDirectory(std::string_view sDir);
             const std::string& GetStaticDirectory() const {return m_sStaticRootDir;}
 
-            unsigned long GetPort() const { return m_nPort; }
+            unsigned long GetPort() const;
 
             void SetPlaceholders(const std::map<std::string, std::string, std::less<>>& mPlaceholders);
             void RemovePlaceholders(const std::set<std::string>& setPlaceholders);

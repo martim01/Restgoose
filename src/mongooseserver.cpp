@@ -1529,7 +1529,22 @@ void MongooseServer::SetInterface(const ipAddress& addr, unsigned short nPort)
 
     m_sServerName += addr.Get();
     m_sServerName += (nPort == 0 ? "" : ":"+std::to_string(nPort));
+}
 
+unsigned long MongooseServer::GetPort() const
+{
+    if(m_nPort == 0)
+    {
+        if(m_sProtocol == "http://")
+        {
+            return 80;
+        }
+        else if(m_sProtocol == "https://")
+        {
+            return 443;
+        }
+    }
+    return m_nPort;
 }
 
 void MongooseServer::Run(bool bThread, const std::chrono::milliseconds& timeout)
