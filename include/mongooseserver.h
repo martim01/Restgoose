@@ -305,6 +305,8 @@ namespace pml::restgoose
 
             void SendPage(mg_connection* pConnection, const std::filesystem::path& filePath);
 
+            void DeleteOption(const methodpoint& theMethodPoint);
+
             mg_connection* m_pConnection = nullptr;
             int m_nPipe =0;
             std::string m_sIniPath;

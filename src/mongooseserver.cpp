@@ -1702,7 +1702,7 @@ bool MongooseServer::AddEndpointEx(const methodpoint& theMethodPoint, const std:
         else
         {
             ex.mCallbacks.try_emplace(theMethodPoint.first, callback);
-            m_mEndpointExs.try_emplace(theMethodPoint.second,    std::move(ex));
+            m_mEndpointExs.try_emplace(theMethodPoint.second, std::move(ex));
         }
     }
     else if(itEndpoint->second.mCallbacks.find(theMethodPoint.first) == itEndpoint->second.mCallbacks.end())
@@ -1716,6 +1716,8 @@ bool MongooseServer::AddEndpointEx(const methodpoint& theMethodPoint, const std:
         return false;
     }   
 
+    m_mmOptions.insert(std::make_pair(theMethodPoint.second, theMethodPoint.first));
+    
     return true;
 }
 
@@ -1733,6 +1735,8 @@ bool MongooseServer::DeleteEndpointEx(const methodpoint& theMethodPoint)
             {
                 m_mEndpointExs.erase(itEndpoint);
             }
+            DeleteOption(theMethodPoint);
+            
             return true;
         }
     }
@@ -1743,8 +1747,23 @@ bool MongooseServer::DeleteEndpointEx(const methodpoint& theMethodPoint)
 bool MongooseServer::DeleteEndpoint(const methodpoint& theMethodPoint)
 {
     std::scoped_lock lgEndpoints(m_mutexEndpoints);
-    m_mmOptions.erase(theMethodPoint.second);
+    DeleteOption(theMethodPoint);
     return (m_mEndpoints.erase(theMethodPoint) != 0);
+}
+
+void MongooseServer::DeleteOption(const methodpoint& theMethodPoint)
+{
+    for(auto it = m_mmOptions.lower_bound(theMethodPoint.second); it != m_mmOptions.upper_bound(theMethodPoint.second); )
+    {
+        if(it->second == theMethodPoint.first)
+        {
+            it = m_mmOptions.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 
