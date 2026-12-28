@@ -758,7 +758,7 @@ void MongooseServer::EventHttp(mg_connection *pConnection, int, void* pData)
         bool bIsWsEndpoint = false;
         {
             std::scoped_lock lgWs(m_mutexWebsocketEndpoints);
-            bIsWsEndpoint = (m_mWebsocketAuthenticationEndpoints.find(thePoint.second) != m_mWebsocketAuthenticationEndpoints.end());
+            bIsWsEndpoint = (m_mWebsocketAuthenticationEndpoints.find(thePoint.second) != m_mWebsocketAuthenticationEndpoints.end()) || (m_mWebsocketOpenEndpoints.find(thePoint.second) != m_mWebsocketOpenEndpoints.end()) || (m_mWebsocketMessageEndpoints.find(thePoint.second) != m_mWebsocketMessageEndpoints.end()) || (m_mWebsocketCloseEndpoints.find(thePoint.second) != m_mWebsocketCloseEndpoints.end());
         }
 
         if(bIsWsEndpoint)
@@ -1637,6 +1637,13 @@ bool MongooseServer::AddWebsocketEndpoint(const endpoint& theEndpoint, const std
     {
         lg.SetLevel(pml::log::Level::kWarning);
         lg << "failed as websockets not enabled";
+        return false;
+    }
+
+    if(!funcAuthentication && !funcOpen && !funcMessage && !funcClose)
+    {
+        lg.SetLevel(pml::log::Level::kWarning);
+        lg << "failed as no valid websocket callbacks provided";
         return false;
     }
 
